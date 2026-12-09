@@ -1,0 +1,4 @@
+{
+  "cli_version": "0.3.1",
+  "supported_sense_o": ">=26.09, <28.0"
+}

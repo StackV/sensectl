@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sensectl"
+dynamic = ["version"]
+description = "Zero-dependency CLI for the SENSE Orchestrator REST API"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+sensectl = "sensectl.__main__:entrypoint"
+
+[tool.setuptools.dynamic]
+version = {attr = "sensectl.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["sensectl*"]
+
+[tool.setuptools.package-data]
+sensectl = ["release.json"]

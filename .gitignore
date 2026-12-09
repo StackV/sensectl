@@ -1,0 +1,33 @@
+# Build output and Python caches
+/dist/
+/build/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Private scratch: drafts, notes, and workshop results (see docs/README.md)
+/.scratch/
+
+# Only sense-* agents and skills and the project settings are shared. Other agents and skills are personal.
+.claude/*
+!.claude/settings.json
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/sense-*.md
+!.claude/skills
+.agents/*
+!.agents/agents/
+.agents/agents/*
+!.agents/agents/sense-*.md
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/sense-*/
+.codex/*
+!.codex/agents/
+.codex/agents/*
+!.codex/agents/sense-*.toml
+
+.DS_Store
+.idea/
+.vscode/

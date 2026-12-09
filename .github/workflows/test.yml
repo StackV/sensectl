@@ -1,0 +1,48 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: cli (Python ${{ matrix.python }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # setup-python has no Python 3.9 build for Ubuntu 26.04 (ubuntu-latest); see docs/pitfalls.md.
+          - { python: "3.9", os: ubuntu-24.04 }
+          - { python: "3.x", os: ubuntu-latest }
+          - { python: "3.x", os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test sensectl
+        run: python3 -m unittest discover -s tests -v
+      - name: Build and run the zipapp
+        run: |
+          python3 build.py --output-dir dist
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          dist/sensectl version
+
+  tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Check specs
+        run: python3 specs/check.py
+      - name: Test the specs checker
+        run: python3 -m unittest discover -s specs -v
+      - name: Test the skill scripts
+        run: python3 -m unittest discover -s .agents/skills/sense-board-sweep -v

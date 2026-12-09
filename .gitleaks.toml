@@ -1,0 +1,11 @@
+# Gitleaks configuration
+# See docs/git-hooks.md for how the pre-commit hook uses it and when to add an entry here.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Build output"
+paths = [
+    '''(^|/)dist/''',
+]

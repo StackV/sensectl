@@ -1,0 +1,9 @@
+#!/bin/sh
+# Refuses a commit whose staged changes contain a likely secret. Setup and behaviour: docs/git-hooks.md.
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "pre-commit: gitleaks is not installed; see docs/git-hooks.md (brew install gitleaks)." >&2
+    exit 1
+fi
+
+exec gitleaks git --pre-commit --staged --redact --no-banner --verbose

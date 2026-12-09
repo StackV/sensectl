@@ -1,0 +1,5 @@
+interface:
+  display_name: "SENSE Grill"
+  short_description: "Settle a design by interview before a spec"
+policy:
+  allow_implicit_invocation: false

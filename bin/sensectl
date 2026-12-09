@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Run sensectl straight from the checkout with no build step. Symlink this file onto PATH to install it."""
+
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+# resolve() follows the PATH symlink back to the checkout.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from sensectl.__main__ import entrypoint
+
+if __name__ == "__main__":
+    entrypoint()

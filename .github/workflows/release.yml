@@ -1,0 +1,57 @@
+name: Release
+
+# Publishes a GitHub release for a vX.Y.Z tag on main. The process is in docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.9"
+      - name: Check the tag
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("sensectl/release.json"))["cli_version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match cli_version $version in sensectl/release.json."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME is not on main."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test
+        run: python3 -m unittest discover -s tests -v
+      - name: Build
+        run: |
+          python3 build.py --output-dir dist
+          cp sensectl/release.json dist/
+      - name: Take the notes from CHANGELOG.md
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          version = os.environ["VERSION"]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          match = re.search(rf"^## {re.escape(version)}\b.*?$\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          if not match or not match.group(1).strip():
+              sys.exit(f"CHANGELOG.md has no section for {version}")
+          open("notes.md", "w", encoding="utf-8").write(match.group(1).strip() + "\n")
+          PY
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/sensectl dist/SHA256SUMS dist/release.json \
+            --verify-tag --title "sensectl $VERSION" --notes-file notes.md
