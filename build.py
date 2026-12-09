@@ -16,6 +16,7 @@ import zipapp
 CLI_DIR = Path(__file__).resolve().parent
 PACKAGE_DIR = CLI_DIR / "sensectl"
 RELEASE_FILE = PACKAGE_DIR / "release.json"
+LICENSE_FILE = CLI_DIR / "LICENSE"
 DEFAULT_OUTPUT_DIR = CLI_DIR / "dist"
 
 # Importing the package from the source tree must not leave __pycache__ there during a Maven build.
@@ -35,7 +36,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def build_zipapp(output_dir: Path) -> tuple[Path, Path]:
-    """Package the sensectl package, including its release.json, into output_dir/sensectl and SHA256SUMS."""
+    """Package the sensectl package, its release.json, and LICENSE into output_dir/sensectl and SHA256SUMS."""
     # Validated here so a bad release.json fails the build rather than the first run.
     load_release_metadata(RELEASE_FILE)
 
@@ -50,6 +51,8 @@ def build_zipapp(output_dir: Path) -> tuple[Path, Path]:
             stage_path / "sensectl",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store"),
         )
+        # The MIT license requires its notice in every copy, and the zipapp is the copy most people get.
+        shutil.copyfile(LICENSE_FILE, stage_path / "LICENSE")
         fd, tmp_name = tempfile.mkstemp(prefix=".sensectl.", suffix=".tmp", dir=str(output_dir))
         os.close(fd)
         tmp_artifact = Path(tmp_name)

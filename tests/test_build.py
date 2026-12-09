@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from build import RELEASE_FILE, build_zipapp
+from build import LICENSE_FILE, RELEASE_FILE, build_zipapp
 from sensectl import load_release_metadata, validate_supported_sense_o
 
 
@@ -39,6 +40,9 @@ class BuildAndLauncherTests(unittest.TestCase):
             first_line = artifact.read_bytes().splitlines()[0]
             self.assertEqual(first_line, b"#!/usr/bin/env python3")
             self.assertEqual(stat.S_IMODE(artifact.stat().st_mode), 0o755)
+
+            with zipfile.ZipFile(artifact) as archive:
+                self.assertEqual(archive.read("LICENSE"), LICENSE_FILE.read_bytes())
 
             # Verify SHA256SUMS matches artifact
             expected_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
