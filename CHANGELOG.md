@@ -4,6 +4,10 @@ User-visible changes to `sensectl`, newest first. Each release's section becomes
 
 ## Unreleased
 
+The executable builds reproducibly: building a release's tag on any platform gives the same bytes as the published
+`sensectl`, so anyone can check a download against its source. To get there it stores its files uncompressed, which
+grows it from about 51 KB to about 180 KB.
+
 ## 0.3.1 - 2026-12-09
 
 The first release from this repository. The `sensectl` package is the copy bundled with the orchestrator at StackV

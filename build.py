@@ -7,11 +7,10 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 from typing import Optional, Sequence
-import zipapp
+import zipfile
 
 CLI_DIR = Path(__file__).resolve().parent
 PACKAGE_DIR = CLI_DIR / "sensectl"
@@ -19,7 +18,12 @@ RELEASE_FILE = PACKAGE_DIR / "release.json"
 LICENSE_FILE = CLI_DIR / "LICENSE"
 DEFAULT_OUTPUT_DIR = CLI_DIR / "dist"
 
-# Importing the package from the source tree must not leave __pycache__ there during a Maven build.
+SHEBANG = b"#!/usr/bin/env python3\n"
+MAIN_PY = "import sensectl.__main__\nsensectl.__main__.entrypoint()\n"
+# The earliest time a zip entry can record; any fixed value would do.
+ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+
+# Importing the package from the source tree must not leave __pycache__ in the checkout.
 sys.dont_write_bytecode = True
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
@@ -35,8 +39,28 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _archive_members() -> list[tuple[str, bytes]]:
+    """Return the zipapp's (name, content) pairs, sorted by name."""
+    members = [
+        # The MIT license requires its notice in every copy, and the zipapp is the copy most people get.
+        ("LICENSE", LICENSE_FILE.read_bytes()),
+        ("__main__.py", MAIN_PY.encode("utf-8")),
+    ]
+    for path in PACKAGE_DIR.rglob("*"):
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo"):
+            continue
+        if path.name == ".DS_Store":
+            continue
+        members.append((path.relative_to(CLI_DIR).as_posix(), path.read_bytes()))
+    return sorted(members)
+
+
 def build_zipapp(output_dir: Path) -> tuple[Path, Path]:
-    """Package the sensectl package, its release.json, and LICENSE into output_dir/sensectl and SHA256SUMS."""
+    """Package the sensectl package, its release.json, and LICENSE into output_dir/sensectl and SHA256SUMS.
+
+    The same source builds the same bytes on any machine: entries are sorted and stored uncompressed, and each gets
+    the same timestamp, mode, and creating system whatever the checkout's file times, umask, or platform.
+    """
     # Validated here so a bad release.json fails the build rather than the first run.
     load_release_metadata(RELEASE_FILE)
 
@@ -44,34 +68,27 @@ def build_zipapp(output_dir: Path) -> tuple[Path, Path]:
     artifact = output_dir / "sensectl"
     checksums_file = output_dir / "SHA256SUMS"
 
-    with tempfile.TemporaryDirectory(prefix="sensectl-build-") as stage_root:
-        stage_path = Path(stage_root)
-        shutil.copytree(
-            PACKAGE_DIR,
-            stage_path / "sensectl",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store"),
-        )
-        # The MIT license requires its notice in every copy, and the zipapp is the copy most people get.
-        shutil.copyfile(LICENSE_FILE, stage_path / "LICENSE")
-        fd, tmp_name = tempfile.mkstemp(prefix=".sensectl.", suffix=".tmp", dir=str(output_dir))
-        os.close(fd)
-        tmp_artifact = Path(tmp_name)
+    fd, tmp_name = tempfile.mkstemp(prefix=".sensectl.", suffix=".tmp", dir=str(output_dir))
+    tmp_artifact = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(SHEBANG)
+            with zipfile.ZipFile(handle, "w") as archive:
+                for name, content in _archive_members():
+                    info = zipfile.ZipInfo(name, date_time=ZIP_TIMESTAMP)
+                    # Deflate output depends on the zlib build; Fedora's zlib-ng compresses differently than zlib.
+                    info.compress_type = zipfile.ZIP_STORED
+                    info.create_system = 3  # Unix; ZipInfo defaults to 0 on Windows.
+                    info.external_attr = 0o100644 << 16
+                    archive.writestr(info, content)
+        os.chmod(tmp_artifact, 0o755)
+        os.replace(str(tmp_artifact), str(artifact))
+    except BaseException:
         try:
-            zipapp.create_archive(
-                stage_path,
-                target=str(tmp_artifact),
-                interpreter="/usr/bin/env python3",
-                main="sensectl.__main__:entrypoint",
-                compressed=True,
-            )
-            os.chmod(tmp_artifact, 0o755)
-            os.replace(str(tmp_artifact), str(artifact))
-        except BaseException:
-            try:
-                tmp_artifact.unlink()
-            except OSError:
-                pass
-            raise
+            tmp_artifact.unlink()
+        except OSError:
+            pass
+        raise
 
     digest = _sha256_file(artifact)
     checksums_file.write_text(f"{digest}  sensectl\n", encoding="utf-8")

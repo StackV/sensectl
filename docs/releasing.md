@@ -28,3 +28,16 @@ the upper bound: the orchestrator's build refuses a pinned CLI whose range leave
    the release's `SHA256SUMS`.
 
 A published version is never rebuilt or retagged. A fix is a new patch release.
+
+## Checking a release
+
+Building a release's tag gives the same bytes as its published `sensectl`, whatever the platform, Python version, or
+file times of the checkout; `build.build_zipapp` says what keeps them stable. To check a release, rebuild it and compare
+the checksums:
+
+```bash
+git checkout vX.Y.Z && python3 build.py
+gh release download vX.Y.Z --repo StackV/sensectl --pattern SHA256SUMS --output - | diff - dist/SHA256SUMS
+```
+
+0.3.1 predates the reproducible build and is the one release this check fails for.

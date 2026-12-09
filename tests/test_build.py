@@ -86,6 +86,24 @@ class BuildAndLauncherTests(unittest.TestCase):
             )
             self.assertEqual(bad_proc.returncode, 2, bad_proc.stderr)
 
+    def test_build_zipapp_is_reproducible(self) -> None:
+        # Two builds on one machine match even when timestamps leak or deflate varies by zlib, so the metadata that
+        # keeps other machines' builds identical is checked as well.
+        with tempfile.TemporaryDirectory() as tmp:
+            first, _ = build_zipapp(Path(tmp) / "first")
+            second, _ = build_zipapp(Path(tmp) / "second")
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+
+            with zipfile.ZipFile(first) as archive:
+                entries = archive.infolist()
+        names = [entry.filename for entry in entries]
+        self.assertEqual(names, sorted(names))
+        for entry in entries:
+            self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0), entry.filename)
+            self.assertEqual(entry.external_attr, 0o100644 << 16, entry.filename)
+            self.assertEqual(entry.create_system, 3, entry.filename)
+            self.assertEqual(entry.compress_type, zipfile.ZIP_STORED, entry.filename)
+
     def test_launcher_runs_through_a_symlink_and_reports_release_metadata(self) -> None:
         cli_version, supported_sense_o = load_release_metadata(RELEASE_FILE)
         expected_output = f"sensectl {cli_version}\nsupported SENSE-O: {supported_sense_o}"
