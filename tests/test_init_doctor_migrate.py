@@ -23,7 +23,14 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from sensectl import EXIT_AUTH, EXIT_ERROR, EXIT_OK, EXIT_USAGE
-from sensectl.cache import TokenCacheEntry, config_fingerprint, save_token_cache, token_cache_path
+from sensectl.cache import (
+    TokenCacheEntry,
+    config_fingerprint,
+    save_token_cache,
+    save_version_check,
+    token_cache_path,
+    version_check_path,
+)
 from sensectl.cli import main
 from sensectl.commands.config_cmd import find_legacy_home
 from sensectl.commands.init_cmd import _has_desktop
@@ -88,6 +95,39 @@ class InitCommandTests(_TempDirTestCase):
         )
         self.assertEqual((config.default_target, config.default_account), ("dev", "alice"))
         self.assertEqual(stat.S_IMODE(self.config_file.stat().st_mode), 0o600)
+
+    def test_out_of_range_orchestrator_warns_and_is_read_fresh_on_every_run(self) -> None:
+        version_path = "/StackV-web/restapi/system/version"
+        args = self.base_args + ["init", self.server.base_url, "--device", "--no-login", "--target", "dev"]
+        self.server.system_version = "26.09"
+        code, _, err = _run_cli(args)
+        self.assertEqual((code, err.count("warning")), (EXIT_OK, 0), err)
+
+        # The marker from the first run is fresh and in range, and the second run asks again anyway.
+        self.server.system_version = "28.1"
+        self.server.requests.clear()
+        code, out, err = _run_cli(args)
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("target 'dev' runs SENSE-O 28.1, outside this sensectl's supported range", err)
+        self.assertIn(f"{self.server.base_url}/StackV-web/cli/sensectl", err)
+        self.assertIn("Configured target 'dev'", out)
+        version_requests = [r for r in self.server.requests if r["path"] == version_path]
+        self.assertEqual(len(version_requests), 1)
+        self.assertNotIn("authorization", version_requests[0]["headers"])
+        self.assertIn("dev", load_config(self.config_file).targets)
+
+        # Signing in runs login's own check, which asks fresh too, and the warning appears once.
+        self.server.device_interval = 0.01
+        login_args = self.base_args + ["init", self.server.base_url, "--device", "--target", "dev"]
+        for system_version, warnings in (("28.1", 1), ("26.09", 0)):
+            with self.subTest(system_version=system_version):
+                self.server.system_version = system_version
+                self.server.requests.clear()
+                code, _, err = _run_cli(login_args)
+                self.assertEqual(code, EXIT_OK, err)
+                self.assertIn("Logged in as alice", err)
+                self.assertEqual(err.count("sensectl: warning: target 'dev' runs SENSE-O"), warnings, err)
+                self.assertEqual(len([r for r in self.server.requests if r["path"] == version_path]), 1)
 
     def test_pkce_flag_runs_browser_login(self) -> None:
         def fake_browser(auth_url: str) -> bool:
@@ -318,11 +358,64 @@ class DoctorCommandTests(_TempDirTestCase):
                 "cache_permissions": "PASS",
                 "target_reachable": "PASS",
                 "system_info": "PASS",
+                "orchestrator_version": "WARN",
                 "keycloak_metadata": "PASS",
                 "issuer_match": "PASS",
                 "session": "PASS",
             },
         )
+
+    def _version_check(self, report: dict[str, Any]) -> dict[str, Any]:
+        return [check for check in report["checks"] if check["id"] == "orchestrator_version"][0]
+
+    def test_orchestrator_version_check_passes_in_range_and_warns_otherwise_without_failing_doctor(self) -> None:
+        account = self._write_config()
+        self._save_session(account)
+        version_path = "/StackV-web/restapi/system/version"
+        cli_url = f"{self.server.base_url}/StackV-web/cli/sensectl"
+
+        self.server.system_version = "26.9"
+        code, report, _ = self._doctor()
+        check = self._version_check(report)
+        self.assertEqual((code, check["status"]), (EXIT_OK, "PASS"))
+        self.assertIn("SENSE-O 26.9", check["message"])
+        version_requests = [r for r in self.server.requests if r["path"] == version_path]
+        self.assertEqual(len(version_requests), 1)
+        self.assertNotIn("authorization", version_requests[0]["headers"])
+
+        # A WARN alone leaves the exit code at 0, and its hint names the matched copy.
+        for system_version, expected in (("28.1", "SENSE-O 28.1"), (None, "did not report a readable version")):
+            with self.subTest(system_version=system_version):
+                self.server.system_version = system_version
+                code, report, _ = self._doctor()
+                check = self._version_check(report)
+                self.assertEqual((code, check["status"]), (EXIT_OK, "WARN"))
+                self.assertIn(expected, check["message"])
+                self.assertIn(cli_url, check["hint"])
+
+        code, out, _ = _run_cli(self.base_args + ["doctor"])
+        self.assertEqual(code, EXIT_OK, out)
+        self.assertIn(f"hint: use the copy matched to this orchestrator: {cli_url}", out)
+
+    def test_orchestrator_version_check_ignores_the_marker_and_leaves_it_alone(self) -> None:
+        account = self._write_config()
+        self._save_session(account)
+        target = load_config(self.config_file).targets["local"]
+        save_version_check(self.cache_dir, "local", target, "26.09")
+        marker = version_check_path(self.cache_dir, "local")
+        before = marker.read_bytes()
+        self.server.system_version = "28.1"
+        self.server.requests.clear()
+
+        code, report, _ = self._doctor()
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(self._version_check(report)["status"], "WARN")
+        self.assertEqual(len([r for r in self.server.requests if r["path"].endswith("/system/version")]), 1)
+        self.assertEqual(marker.read_bytes(), before)
+
+        marker.unlink()
+        self._doctor()
+        self.assertFalse(marker.exists())
 
     def test_json_structure(self) -> None:
         self._write_config()
@@ -385,6 +478,7 @@ class DoctorCommandTests(_TempDirTestCase):
         statuses = self._statuses(report)
         self.assertEqual(statuses["target_reachable"], "FAIL")
         self.assertNotIn("system_info", statuses)
+        self.assertNotIn("orchestrator_version", statuses)
         self.assertEqual(statuses["keycloak_metadata"], "PASS")
 
     def test_system_info_failures(self) -> None:

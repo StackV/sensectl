@@ -206,6 +206,13 @@ class TargetCommandsTests(unittest.TestCase):
         self.cfg_dir = str(Path(self.tmp.name) / "config")
         self.cache_dir = str(Path(self.tmp.name) / "cache")
         self.base_args = ["--config-dir", self.cfg_dir, "--cache-dir", self.cache_dir]
+        # `target add` asks the orchestrator for its version; the targets here are not real hosts.
+        offline = mock.patch(
+            "sensectl.version_check.http_request",
+            side_effect=SensectlError("could not reach the orchestrator", EXIT_NETWORK),
+        )
+        self.version_request = offline.start()
+        self.addCleanup(offline.stop)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -225,7 +232,17 @@ class TargetCommandsTests(unittest.TestCase):
             body=json.dumps(payload).encode("utf-8"),
             elapsed=0.01,
         )
-        with mock.patch("sensectl.commands.target.http_request", return_value=fake_resp) as req_mock:
+        version_resp = HttpResponse(
+            status=200,
+            reason="OK",
+            headers=(("Content-Type", "application/json"),),
+            body=b'{"version": "26.09"}',
+            elapsed=0.01,
+        )
+        # The discovery probe and the version check each import http_request, so each has its own mock.
+        with mock.patch("sensectl.commands.target.http_request", return_value=fake_resp) as req_mock, mock.patch(
+            "sensectl.version_check.http_request", return_value=version_resp
+        ) as version_mock:
             code, out, err = _run_cli(
                 self.base_args + ["target", "add", "dev", "https://dev.example.org/StackV-web/"]
             )
@@ -234,6 +251,8 @@ class TargetCommandsTests(unittest.TestCase):
         req_mock.assert_called_once()
         self.assertEqual(req_mock.call_args.args[0], "GET")
         self.assertEqual(req_mock.call_args.args[1], "https://dev.example.org/StackV-web/restapi/system/info")
+        version_mock.assert_called_once()
+        self.assertEqual(version_mock.call_args.args[1], "https://dev.example.org/StackV-web/restapi/system/version")
         self.assertIn("Added target 'dev'", out)
         self.assertIn("deployment_name: ESnet-Dev", out)
         self.assertIn("keycloakURL: https://kc.example.org:8543", out)
@@ -247,6 +266,17 @@ class TargetCommandsTests(unittest.TestCase):
         self.assertFalse(target.allow_writes)
         self.assertFalse(target.insecure_tls)
         self.assertTrue(target.kc_check)
+
+    def test_target_add_asks_the_version_with_the_targets_tls_setting_and_a_short_timeout(self) -> None:
+        info = HttpResponse(status=200, reason="OK", headers=(), body=b"{}", elapsed=0.01)
+        with mock.patch("sensectl.commands.target.http_request", return_value=info):
+            code, _, err = _run_cli(
+                self.base_args + ["target", "add", "lab", "https://lab.example.org", "--insecure-tls"]
+            )
+        self.assertEqual(code, EXIT_OK, err)
+        self.version_request.assert_called_once()
+        self.assertTrue(self.version_request.call_args.kwargs["insecure_tls"])
+        self.assertEqual(self.version_request.call_args.kwargs["timeout"], 10.0)
 
     def test_target_add_handles_older_orchestrator_without_realm_or_client_id(self) -> None:
         payload = {"deploymentName": "Legacy-Orch", "keycloakURL": "https://kc.example.org"}

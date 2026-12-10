@@ -31,10 +31,11 @@ from sensectl import (
     EXIT_OK,
     EXIT_USAGE,
     EXIT_WRITE_REFUSED,
+    SUPPORTED_SENSE_O,
 )
 from sensectl.cli import main
 from sensectl.commands import api as api_module
-from test_keycloak import MockOIDCServer, _free_local_port
+from test_keycloak import MockOIDCServer, _free_local_port, version_response
 from support import run_cli as _run_cli
 
 
@@ -66,6 +67,9 @@ class MockOrchestratorServer:
             "keycloakRealm": keycloak_realm,
         }
         self.next_response: Optional[dict[str, Any]] = None
+        # None answers /system/version with 404; a str is served as its version key, bytes as the whole body, and a
+        # (status, bytes) pair as is.
+        self.system_version: Any = None
 
         parent = self
 
@@ -93,6 +97,11 @@ class MockOrchestratorServer:
                         {"Content-Type": "application/json"},
                         head_only=False,
                     )
+                    return
+
+                if parsed.path == "/StackV-web/restapi/system/version" and method == "GET":
+                    status, body = version_response(parent.system_version)
+                    self._write_response(status, body, {"Content-Type": "application/json"}, head_only=False)
                     return
 
                 override = parent.next_response
@@ -235,33 +244,35 @@ class ApiCommandTests(unittest.TestCase):
 
     def test_read_only_methods_get_head_options_and_status_line(self) -> None:
         # GET (lowercase -> uppercased), relative path without leading slash
-        code, out, err = _run_cli(self.base_args + ["api", "get", "system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "get", "service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertRegex(
             err,
-            r"^HTTP 200 GET /StackV-web/restapi/system/version \(\d+\.\d{3}s\) \[target=ro account=alice\]\n$",
+            r"^HTTP 200 GET /StackV-web/restapi/service \(\d+\.\d{3}s\) \[target=ro account=alice\]\n$",
         )
         parsed = json.loads(out)
         self.assertEqual(parsed["method"], "GET")
-        self.assertEqual(parsed["path"], "/StackV-web/restapi/system/version")
+        self.assertEqual(parsed["path"], "/StackV-web/restapi/service")
         self.assertEqual(parsed["accept"], "application/json")
         self.assertTrue(parsed["has_auth"])
         # Verify pretty-printed JSON by default
         self.assertIn('\n  "method": "GET"', out)
         # Verify Bearer token was actually sent
-        api_req = [r for r in self.orch.requests if r["path"] == "/StackV-web/restapi/system/version"][-1]
+        api_req = [r for r in self.orch.requests if r["path"] == "/StackV-web/restapi/service"][-1]
         self.assertEqual(api_req["headers"]["authorization"], f"Bearer {self.kc.access_token}")
-        # Verify /system/info check and token mint each ran once
+        # Verify the version check, /system/info check, and token mint each ran once
         self.assertEqual(len(self.kc.requests), 1)
         self.assertEqual(sum(1 for r in self.orch.requests if r["path"] == "/StackV-web/restapi/system/info"), 1)
+        self.assertEqual([r["path"] for r in self.orch.requests][0], "/StackV-web/restapi/system/version")
+        self.assertEqual(len(self.orch.requests), 3)
 
-        # HEAD is read-only and returns empty body; cached kc-check and token are reused
+        # HEAD is read-only and returns empty body; cached version, kc-check, and token are reused
         self.kc.requests.clear()
         self.orch.requests.clear()
-        code, out, err = _run_cli(self.base_args + ["api", "head", "/system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "head", "/service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertEqual(out, "")
-        self.assertIn("HTTP 200 HEAD /StackV-web/restapi/system/version", err)
+        self.assertIn("HTTP 200 HEAD /StackV-web/restapi/service", err)
         self.assertEqual(self.kc.requests, [])
         self.assertEqual(len(self.orch.requests), 1)
         self.assertEqual(self.orch.requests[0]["method"], "HEAD")
@@ -312,14 +323,16 @@ class ApiCommandTests(unittest.TestCase):
         self.kc.requests.clear()
         self.orch.requests.clear()
 
-        code, out, err = _run_cli(self.base_args + ["api", "-t", "noacct", "--anon", "GET", "/system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "-t", "noacct", "--anon", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertIn("[target=noacct account=anon]", err)
         self.assertEqual(self.kc.requests, [])
-        # Only the actual API request was sent, no /system/info probe
-        self.assertEqual(len(self.orch.requests), 1)
-        self.assertEqual(self.orch.requests[0]["path"], "/StackV-web/restapi/system/version")
-        self.assertNotIn("authorization", self.orch.requests[0]["headers"])
+        # The version check and the API request were sent, no /system/info probe
+        self.assertEqual(
+            [r["path"] for r in self.orch.requests],
+            ["/StackV-web/restapi/system/version", "/StackV-web/restapi/service"],
+        )
+        self.assertNotIn("authorization", self.orch.requests[1]["headers"])
         self.assertFalse(json.loads(out)["has_auth"])
 
     def test_data_inline_file_and_stdin_with_content_type_defaults_and_override(self) -> None:
@@ -432,26 +445,26 @@ class ApiCommandTests(unittest.TestCase):
 
     def test_pretty_vs_raw_output_and_include_and_quiet_flags(self) -> None:
         # --raw writes compact JSON verbatim without adding formatting
-        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "--raw", "GET", "/system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "--raw", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertNotIn("\n", out)
         self.assertTrue(out.startswith('{"method":"GET"'))
 
         # -i prints response status and headers to stderr; stdout stays body-only
-        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-i", "GET", "/system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-i", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
-        self.assertIn("HTTP 200 GET /StackV-web/restapi/system/version", err)
+        self.assertIn("HTTP 200 GET /StackV-web/restapi/service", err)
         self.assertIn("HTTP/1.1 200 OK\n", err)
         self.assertIn("X-Test-Echo: yes\n", err)
         self.assertEqual(json.loads(out)["method"], "GET")
 
         # -q omits status line on stderr; -q with -i still prints headers
-        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "GET", "/system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertEqual(err, "")
         self.assertEqual(json.loads(out)["method"], "GET")
 
-        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "-i", "GET", "/system/version"])
+        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "-i", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertNotIn("[target=ro", err)
         self.assertIn("HTTP/1.1 200 OK\n", err)
@@ -486,7 +499,7 @@ class ApiCommandTests(unittest.TestCase):
             return real_request(*args, **kwargs)
 
         with mock.patch.object(api_module, "http_request", spy):
-            code, _, err = _run_cli(self.base_args + ["api", "--anon", "-q", "GET", "/system/version"])
+            code, _, err = _run_cli(self.base_args + ["api", "--anon", "-q", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
         self.assertEqual(timeouts, [None])
 
@@ -503,6 +516,109 @@ class ApiCommandTests(unittest.TestCase):
             with self.subTest(timeout=bad):
                 code, _, _ = _run_cli(self.base_args + ["api", "--anon", "--timeout", bad, "GET", "/x"])
                 self.assertEqual(code, EXIT_USAGE)
+
+    def _version_requests(self, server: Optional[MockOrchestratorServer] = None) -> list[dict[str, Any]]:
+        requests = (server or self.orch).requests
+        return [r for r in requests if r["path"] == "/StackV-web/restapi/system/version"]
+
+    def test_version_outside_the_supported_range_warns_without_changing_the_result(self) -> None:
+        self.orch.system_version = "26.9"
+        in_code, in_out, in_err = _run_cli(self.base_args + ["api", "-t", "rw", "--anon", "-q", "GET", "/service"])
+        self.assertEqual(in_code, EXIT_OK, in_err)
+        self.assertEqual(in_err, "")
+
+        self.orch.system_version = "28.0"
+        code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
+        warning = (
+            f"sensectl: warning: target 'ro' runs SENSE-O 28.0, outside this sensectl's supported range "
+            f"{SUPPORTED_SENSE_O}; the copy matched to it is at {self.orch.base_url}/StackV-web/cli/sensectl\n"
+        )
+        self.assertEqual((code, out, err), (in_code, in_out, warning))
+
+        # With an account the cached result still warns, and no second version request is sent.
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "ro", "-q", "GET", "/service"])
+        self.assertEqual((code, err), (EXIT_OK, warning))
+        self.assertEqual(len(self._version_requests()), 2)
+        self.assertTrue(any("authorization" in r["headers"] for r in self.orch.requests))
+        for request in self._version_requests():
+            self.assertNotIn("authorization", request["headers"])
+
+        # 28 pads to 28.0, so it is out of range too.
+        self.orch.system_version = "28"
+        self._must_ok(["target", "add", "bare", self.orch.base_url, "--no-discover"])
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "bare", "--anon", "-q", "GET", "/service"])
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("target 'bare' runs SENSE-O 28, outside", err)
+
+    def test_unwritable_cache_leaves_the_command_running(self) -> None:
+        self.orch.system_version = "28.1"
+        cache = Path(self.cache_dir)
+        cache.mkdir(parents=True, exist_ok=True)
+        cache.chmod(0o500)
+        try:
+            code, out, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
+        finally:
+            cache.chmod(0o700)
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(json.loads(out)["path"], "/StackV-web/restapi/service")
+        self.assertIn("target 'ro' runs SENSE-O 28.1", err)
+
+    def test_version_marker_lasts_an_hour_for_the_target_url_and_goes_with_the_target(self) -> None:
+        self.orch.system_version = "26.09"
+        self._must_ok(["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
+        marker = Path(self.cache_dir) / "version-check" / "ro.json"
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        text = marker.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(text)["version"], "26.09")
+        self.assertNotIn("token", text)
+        self.assertNotIn(self.kc.access_token, text)
+
+        self._must_ok(["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
+        self.assertEqual(len(self._version_requests()), 1)
+
+        payload = json.loads(text)
+        payload["checked_at"] -= 3600
+        marker.write_text(json.dumps(payload), encoding="utf-8")
+        self._must_ok(["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
+        self.assertEqual(len(self._version_requests()), 2)
+
+        # A marker written for the old URL is ignored once the target points elsewhere.
+        other = MockOrchestratorServer(self.kc.base_url)
+        self.addCleanup(other.close)
+        other.system_version = "28.1"
+        self._must_ok(["target", "set", "ro", "--url", other.base_url])
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "ro", "--anon", "-q", "GET", "/service"])
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("target 'ro' runs SENSE-O 28.1", err)
+        self.assertEqual(len(self._version_requests(other)), 1)
+
+        self._must_ok(["target", "remove", "ro"])
+        self.assertFalse(marker.exists())
+
+    def test_unknown_version_is_silent_and_cached_for_the_hour(self) -> None:
+        cases = {
+            "missing-endpoint": None,
+            "not-json": b"<html>Not Found</html>",
+            "not-an-object": b'["26.09"]',
+            "no-version": b'{"git.commit.id.abbrev": "abc1234"}',
+            "not-dotted-integers": "1.0-SNAPSHOT",
+            "too-long": "9" * 5000,
+            "not-200": (500, b'{"version": "28.1"}'),
+        }
+        for name, system_version in cases.items():
+            with self.subTest(case=name):
+                self.orch.system_version = system_version
+                self.orch.requests.clear()
+                self._must_ok(["target", "add", name, self.orch.base_url, "--no-discover"])
+                # Without discovery, target add sends the orchestrator nothing.
+                self.assertEqual(self.orch.requests, [])
+                for _ in range(2):
+                    code, out, err = _run_cli(self.base_args + ["api", "-t", name, "--anon", "-q", "GET", "/service"])
+                    self.assertEqual((code, err), (EXIT_OK, ""))
+                    self.assertEqual(json.loads(out)["path"], "/StackV-web/restapi/service")
+                self.assertEqual(len(self._version_requests()), 1)
+                marker = Path(self.cache_dir) / "version-check" / f"{name}.json"
+                self.assertIsNone(json.loads(marker.read_text(encoding="utf-8"))["version"])
 
     def test_origin_locking_rejects_absolute_urls_and_traversal_without_network(self) -> None:
         self.kc.requests.clear()
@@ -582,11 +698,11 @@ class ApiCommandTests(unittest.TestCase):
         self.assertEqual(code, EXIT_USAGE)
         self.assertIn("no account", err)
 
-        code, _, _ = _run_cli(self.base_args + ["api", "-t", "missing-target", "GET", "/system/version"])
+        code, _, _ = _run_cli(self.base_args + ["api", "-t", "missing-target", "GET", "/service"])
         self.assertEqual(code, EXIT_USAGE)
-        code, _, _ = _run_cli(self.base_args + ["api", "-t", "ro", "-a", "missing-acct", "GET", "/system/version"])
+        code, _, _ = _run_cli(self.base_args + ["api", "-t", "ro", "-a", "missing-acct", "GET", "/service"])
         self.assertEqual(code, EXIT_USAGE)
-        code, _, _ = _run_cli(self.base_args + ["api", "-t", "ro", "BAD METHOD", "/system/version"])
+        code, _, _ = _run_cli(self.base_args + ["api", "-t", "ro", "BAD METHOD", "/service"])
         self.assertEqual(code, EXIT_USAGE)
 
         # Exit 3: Keycloak issuer mismatch (refused before token request)
@@ -604,7 +720,7 @@ class ApiCommandTests(unittest.TestCase):
             stdin=b"sec\n",
         )
         self.kc.requests.clear()
-        code, _, err = _run_cli(self.base_args + ["api", "-t", "ro", "-a", "wrong-kc", "GET", "/system/version"])
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "ro", "-a", "wrong-kc", "GET", "/service"])
         self.assertEqual(code, EXIT_AUTH)
         self.assertIn("trusts", err)
         self.assertEqual(self.kc.requests, [])
@@ -628,12 +744,12 @@ class ApiCommandTests(unittest.TestCase):
 
         # kc_check=false allows calling despite realm mismatch
         self._must_ok(["target", "set", "rw", "--no-kc-check"])
-        code, _, err = _run_cli(self.base_args + ["api", "-t", "rw", "-a", "wrong-realm", "GET", "/system/version"])
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "rw", "-a", "wrong-realm", "GET", "/service"])
         self.assertEqual(code, EXIT_OK, err)
 
         # Exit 3: Keycloak rejects credentials
         self.kc.token_status = 401
-        code, _, err = _run_cli(self.base_args + ["api", "-t", "ro", "-a", "bot", "GET", "/system/version"])
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "ro", "-a", "bot", "GET", "/service"])
         self.assertEqual(code, EXIT_AUTH)
         self.assertIn("invalid_grant", err)
         self.kc.token_status = 200
@@ -645,7 +761,7 @@ class ApiCommandTests(unittest.TestCase):
         # Exit 5: network error (closed localhost port)
         closed_port = _free_local_port()
         self._must_ok(["target", "add", "down", f"http://127.0.0.1:{closed_port}", "--no-discover"])
-        code, _, err = _run_cli(self.base_args + ["api", "-t", "down", "--anon", "GET", "/system/version"])
+        code, _, err = _run_cli(self.base_args + ["api", "-t", "down", "--anon", "GET", "/service"])
         self.assertEqual(code, EXIT_NETWORK)
         self.assertIn("could not reach", err)
 

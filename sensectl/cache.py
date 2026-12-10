@@ -1,4 +1,4 @@
-"""Atomic 0600 token cache and Keycloak verification markers."""
+"""Atomic 0600 token cache, Keycloak verification markers, and orchestrator version markers."""
 
 from __future__ import annotations
 
@@ -116,6 +116,11 @@ def kc_check_path(cache_dir: Path, account_name: str, target_name: str) -> Path:
     validate_name("account", account_name)
     validate_name("target", target_name)
     return kc_check_dir(cache_dir) / f"{account_name}@{target_name}.json"
+
+
+def version_check_path(cache_dir: Path, target_name: str) -> Path:
+    validate_name("target", target_name)
+    return cache_dir / "version-check" / f"{target_name}.json"
 
 
 def _ensure_private_dir(directory: Path) -> None:
@@ -272,6 +277,55 @@ def save_kc_check(
     return path
 
 
+def load_version_check(
+    cache_dir: Path,
+    target_name: str,
+    target: TargetConfig,
+) -> tuple[bool, Optional[str]]:
+    """Return (found, version) from a fresh, fingerprint-matching version marker.
+
+    found is False when there is no usable marker; a found marker's version is None when the check came back unknown.
+    """
+    try:
+        raw = json.loads(version_check_path(cache_dir, target_name).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False, None
+    if not isinstance(raw, dict) or raw.get("target_fingerprint") != config_fingerprint(target):
+        return False, None
+
+    version = raw.get("version")
+    checked_at = raw.get("checked_at")
+    if not (version is None or isinstance(version, str)) or not _is_number(checked_at):
+        return False, None
+
+    age = time.time() - float(checked_at)
+    if not -_MAX_FUTURE_SKEW_SECONDS <= age < KC_CHECK_TTL_SECONDS:
+        return False, None
+    return True, version
+
+
+def save_version_check(
+    cache_dir: Path,
+    target_name: str,
+    target: TargetConfig,
+    version: Optional[str],
+) -> None:
+    """Atomically write a 0600 version marker bound to the target's fingerprint, None recording an unknown version.
+
+    A marker that cannot be written is skipped, so the next command asks the orchestrator again.
+    """
+    payload = {"target_fingerprint": config_fingerprint(target), "checked_at": time.time(), "version": version}
+    with contextlib.suppress(OSError):
+        _ensure_private_dir(cache_dir)
+        atomic_write_json(version_check_path(cache_dir, target_name), payload, mode=0o600)
+
+
+def delete_version_check(cache_dir: Path, target_name: str) -> None:
+    """Remove a target's version marker, so the next check asks the orchestrator."""
+    with contextlib.suppress(OSError):
+        version_check_path(cache_dir, target_name).unlink()
+
+
 def _delete_kc_checks(cache_dir: Path, matches: Any) -> None:
     check_dir = kc_check_dir(cache_dir)
     if not check_dir.is_dir():
@@ -299,7 +353,7 @@ def delete_account_caches(cache_dir: Path, account_name: str) -> None:
 
 
 def delete_target_caches(cache_dir: Path, target_name: str) -> None:
-    """Remove Keycloak check markers for a deleted target."""
-    validate_name("target", target_name)
+    """Remove the Keycloak check markers and the version marker for a deleted target."""
+    delete_version_check(cache_dir, target_name)
     suffix = f"@{target_name}"
     _delete_kc_checks(cache_dir, lambda stem: stem.endswith(suffix))

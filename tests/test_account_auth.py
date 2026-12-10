@@ -19,9 +19,9 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from sensectl import EXIT_AUTH, EXIT_OK, EXIT_USAGE
-from sensectl.cache import kc_check_path, token_cache_path
+from sensectl.cache import kc_check_path, load_version_check, save_version_check, token_cache_path
 from sensectl.cli import main
-from sensectl.config import load_config
+from sensectl.config import TargetConfig, load_config
 from test_keycloak import MockOIDCServer, _http_get_raw
 from support import run_cli as _run_cli
 
@@ -410,6 +410,89 @@ class AuthCommandTests(unittest.TestCase):
         self.assertEqual(code, EXIT_OK, err)
         self.assertIn("WDJB-MJHT", err)
         self.assertIn("Logged in as alice", err)
+
+    def test_login_whoami_and_token_warn_on_an_out_of_range_target_without_changing_their_result(self) -> None:
+        code, _, err = _run_cli(
+            self.base_args + ["account", "add", "dev", "--grant", "device", "--kc-url", self.server.base_url]
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.server.system_version = "28.1"
+        self.server.device_interval = 0.01
+        # setUp's `target add` cached an unknown version; start these commands without a marker.
+        (Path(self.cache_dir) / "version-check" / "local.json").unlink()
+        warning = "sensectl: warning: target 'local' runs SENSE-O 28.1, outside this sensectl's supported range"
+        version_path = "/StackV-web/restapi/system/version"
+        self.server.requests.clear()
+
+        code, _, login_err = _run_cli(self.base_args + ["login", "-t", "local", "-a", "dev"])
+        self.assertEqual(code, EXIT_OK, login_err)
+        self.assertEqual(login_err.count(warning), 1)
+        self.assertIn("Logged in as alice", login_err)
+        version_requests = [r for r in self.server.requests if r["path"] == version_path]
+        self.assertEqual(len(version_requests), 1)
+
+        # With kc_check off the issuer check sends nothing, and the version check still runs.
+        code, _, err = _run_cli(self.base_args + ["target", "set", "local", "--no-kc-check"])
+        self.assertEqual(code, EXIT_OK, err)
+        self.server.requests.clear()
+        code, out, whoami_err = _run_cli(self.base_args + ["whoami", "-t", "local", "-a", "dev"])
+        self.assertEqual(code, EXIT_OK, whoami_err)
+        self.assertEqual(whoami_err.count(warning), 1)
+        self.assertEqual(json.loads(out)["target"], "local")
+        self.assertEqual([r["path"] for r in self.server.requests], [version_path])
+        version_requests.extend(self.server.requests)
+
+        # The warning goes to stderr only, so auth token's stdout stays the bare token or its JSON object.
+        code, out, token_err = _run_cli(self.base_args + ["auth", "token", "-t", "local", "-a", "dev"])
+        self.assertEqual(code, EXIT_OK, token_err)
+        self.assertEqual(token_err.count(warning), 1)
+        self.assertEqual(out, f"{self.server.access_token}\n")
+        code, out, json_err = _run_cli(self.base_args + ["auth", "token", "--json", "-t", "local", "-a", "dev"])
+        self.assertEqual(code, EXIT_OK, json_err)
+        self.assertEqual(json_err.count(warning), 1)
+        self.assertEqual(json.loads(out)["access_token"], self.server.access_token)
+        self.assertEqual(len([r for r in self.server.requests if r["path"] == version_path]), 1)
+
+        for request in version_requests:
+            self.assertNotIn("authorization", request["headers"])
+        for err in (login_err, whoami_err, token_err, json_err):
+            self.assertNotIn(self.server.access_token, err)
+
+        # A default target alone is not resolved for these commands, so they send no version request.
+        self.server.requests.clear()
+        for command in (["login"], ["whoami"], ["auth", "token"], ["auth", "token", "--json"]):
+            code, _, err = _run_cli(self.base_args + command + ["-a", "dev"])
+            self.assertEqual(code, EXIT_OK, err)
+            self.assertNotIn("warning", err)
+        self.assertEqual([r for r in self.server.requests if r["path"] == version_path], [])
+
+    def test_target_add_warns_on_an_out_of_range_orchestrator_and_reads_it_fresh(self) -> None:
+        version_path = "/StackV-web/restapi/system/version"
+        # The target as discovery will save it, so the in-range marker is fresh and valid when target add runs.
+        marked = TargetConfig(orch_url=self.server.base_url, deployment_name="Mock-StackV")
+        save_version_check(Path(self.cache_dir), "prod", marked, "26.09")
+        self.assertEqual(load_version_check(Path(self.cache_dir), "prod", marked), (True, "26.09"))
+        self.server.system_version = "28.1"
+        self.server.requests.clear()
+
+        code, out, err = _run_cli(self.base_args + ["target", "add", "prod", self.server.base_url])
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("Added target 'prod'", out)
+        self.assertIn("target 'prod' runs SENSE-O 28.1, outside this sensectl's supported range", err)
+        self.assertIn(f"{self.server.base_url}/StackV-web/cli/sensectl", err)
+        self.assertIn("prod", load_config(Path(self.cfg_dir) / "config.json").targets)
+        version_requests = [r for r in self.server.requests if r["path"] == version_path]
+        self.assertEqual(len(version_requests), 1)
+        self.assertNotIn("authorization", version_requests[0]["headers"])
+
+        # The fresh read replaced the stale in-range answer, so the next command warns from the marker.
+        self.assertEqual(load_version_check(Path(self.cache_dir), "prod", marked), (True, "28.1"))
+
+        # Without discovery, target add makes no request to the orchestrator, so it does not check the version.
+        self.server.requests.clear()
+        code, _, err = _run_cli(self.base_args + ["target", "add", "offline", self.server.base_url, "--no-discover"])
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertEqual(self.server.requests, [])
 
     def test_auth_status_passes_the_active_target_to_account_resolution(self) -> None:
         for name in ("cfg-acct", "tgt-acct"):

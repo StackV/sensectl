@@ -13,7 +13,7 @@ import sys
 from typing import Any, Optional
 from urllib.parse import quote
 
-from sensectl import EXIT_ERROR, EXIT_OK, SensectlError
+from sensectl import EXIT_ERROR, EXIT_OK, SUPPORTED_SENSE_O, SensectlError, version_in_range
 from sensectl.cache import tokens_dir
 from sensectl.commands import AppContext, make_global_options_parser
 from sensectl.commands.target import probe_system_info
@@ -27,11 +27,11 @@ from sensectl.config import (
 )
 from sensectl.http_client import http_request, url_origin
 from sensectl.keycloak import check_keycloak_issuer, inspect_auth_status
+from sensectl.version_check import CHECK_TIMEOUT, bundled_cli_url, fetch_orchestrator_version
 
 PASS = "PASS"
 WARN = "WARN"
 FAIL = "FAIL"
-CHECK_TIMEOUT = 10.0
 
 
 @dataclass(frozen=True)
@@ -222,6 +222,32 @@ def _check_target(
     return results, info
 
 
+def _check_orchestrator_version(target: TargetConfig) -> CheckResult:
+    """Ask the orchestrator for its version, ignoring the cached answer, and compare it with the supported range."""
+    version = fetch_orchestrator_version(target)
+    hint = f"use the copy matched to this orchestrator: {bundled_cli_url(target)}"
+    if version is None:
+        return CheckResult(
+            "orchestrator_version",
+            WARN,
+            f"{target.orch_url} did not report a readable version at /system/version, so it cannot be compared "
+            f"with the supported range {SUPPORTED_SENSE_O}",
+            hint,
+        )
+    if version_in_range(version, SUPPORTED_SENSE_O) is False:
+        return CheckResult(
+            "orchestrator_version",
+            WARN,
+            f"SENSE-O {version} is outside this sensectl's supported range {SUPPORTED_SENSE_O}",
+            hint,
+        )
+    return CheckResult(
+        "orchestrator_version",
+        PASS,
+        f"SENSE-O {version} is within this sensectl's supported range {SUPPORTED_SENSE_O}",
+    )
+
+
 def _check_keycloak_metadata(account_name: str, account: AccountConfig) -> CheckResult:
     url = f"{account.kc_url.rstrip('/')}/realms/{quote(account.kc_realm, safe='')}/.well-known/openid-configuration"
     try:
@@ -361,6 +387,8 @@ def run_checks(
         target = config.targets[target_name]
         target_results, info = _check_target(target_name, target)
         results.extend(target_results)
+        if target_results[0].status != FAIL:
+            results.append(_check_orchestrator_version(target))
 
     account_name = resolve_account_name(config, flag_value=account_flag, target_name=target_name)
     account: Optional[AccountConfig] = None

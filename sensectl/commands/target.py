@@ -19,6 +19,7 @@ from sensectl.config import (
     validate_name,
 )
 from sensectl.http_client import http_request, resolve_api_url
+from sensectl.version_check import check_orchestrator_version
 
 DISCOVERY_TIMEOUT = 10.0
 DEFAULT_PROBE_HINT = "pass --insecure-tls for self-signed certs or --no-discover to skip probing"
@@ -166,6 +167,9 @@ def cmd_target_add(args: argparse.Namespace, ctx: AppContext) -> int:
     for field_name in ("keycloakURL", "keycloakRealm", "keycloakCliClientID"):
         if field_name in discovered:
             sys.stdout.write(f"  {field_name}: {discovered[field_name]}\n")
+    # --no-discover sends the orchestrator nothing, and the version check keeps it that way.
+    if not args.no_discover:
+        check_orchestrator_version(ctx.paths.cache_dir, name, config.targets[name], fresh=True)
     return EXIT_OK
 
 
