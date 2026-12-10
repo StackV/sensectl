@@ -5,7 +5,8 @@ targets and accounts, and calls the orchestrator's REST API through a write guar
 third-party dependencies.
 
 How to use it (targets, accounts, grants, the write guard, exit codes, and `doctor`) is in
-[`docs/usage.md`](docs/usage.md). `sensectl --help` and `sensectl COMMAND --help` are the full reference.
+[`docs/usage.md`](https://github.com/StackV/sensectl/blob/main/docs/usage.md). `sensectl --help` and
+`sensectl COMMAND --help` are the full reference.
 
 ## Installing
 
@@ -56,7 +57,8 @@ upper bound; `build.py` refuses an open-ended range. An agent following a deploy
 copy only when `cli_version` matches the bundled copy and `supported_sense_o` covers the deployment's version.
 
 `release.json` sits inside the package and is read as package data, so a checkout, the executable, and a pip install all
-report the same two values. How a release is cut is in [`docs/releasing.md`](docs/releasing.md).
+report the same two values. How a release is cut is in
+[`docs/releasing.md`](https://github.com/StackV/sensectl/blob/main/docs/releasing.md).
 
 ## Layout
 
@@ -84,4 +86,4 @@ zipapp build.
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](https://github.com/StackV/sensectl/blob/main/LICENSE).
