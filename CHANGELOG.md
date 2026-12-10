@@ -2,7 +2,7 @@
 
 User-visible changes to `sensectl`, newest first. Each release's section becomes its GitHub release notes.
 
-## Unreleased
+## 0.4.0 - 2026-12-10
 
 Releases are published to PyPI as well as GitHub, so `pipx install sensectl` installs the latest one.
 
