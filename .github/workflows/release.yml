@@ -1,6 +1,7 @@
 name: Release
 
-# Publishes a GitHub release for a vX.Y.Z tag on main. The process is in docs/releasing.md.
+# Publishes a GitHub release for a vX.Y.Z tag on main, then uploads the sdist and wheel to PyPI. The process is in
+# docs/releasing.md.
 on:
   push:
     tags: ["v*"]
@@ -38,6 +39,16 @@ jobs:
         run: |
           python3 build.py --output-dir dist
           cp sensectl/release.json dist/
+      - name: Build the sdist and wheel
+        run: |
+          python3 -m pip install build
+          # pyproject-build, because 'python3 -m build' here runs the repository's own build.py.
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) pyproject-build --outdir pypi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi
+          path: pypi/
+          if-no-files-found: error
       - name: Take the notes from CHANGELOG.md
         run: |
           python3 - <<'PY'
@@ -55,3 +66,19 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/sensectl dist/SHA256SUMS dist/release.json \
             --verify-tag --title "sensectl $VERSION" --notes-file notes.md
+
+  pypi:
+    # PyPI never takes a version twice, so the upload comes last, and a failed upload is fixed by re-running this job.
+    needs: release
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/sensectl/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
