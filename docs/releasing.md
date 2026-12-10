@@ -1,8 +1,8 @@
 # Releasing
 
 A release is a `vX.Y.Z` tag on `main` whose GitHub release carries three files: the `sensectl` zipapp, its
-`SHA256SUMS`, and `release.json`. The orchestrator pins one release by version and checksum and serves it as its
-bundled copy.
+`SHA256SUMS`, and `release.json`. The same version's sdist and wheel go to PyPI. The orchestrator pins one release by
+version and checksum and serves it as its bundled copy.
 
 ## Versions
 
@@ -22,12 +22,23 @@ the upper bound: the orchestrator's build refuses a pinned CLI whose range leave
    git fetch origin && git tag vX.Y.Z origin/main && git push origin vX.Y.Z
    ```
 
-3. The `release` workflow fails unless the tag matches `cli_version`, runs the tests, builds the zipapp, and publishes
-   the GitHub release with the three files and the changelog section as its notes.
+3. The `release` workflow fails unless the tag matches `cli_version`, runs the tests, builds the zipapp, the sdist, and
+   the wheel, and publishes the GitHub release with the three files and the changelog section as its notes. Its `pypi`
+   job then uploads the sdist and wheel. If only that upload fails, re-run the `pypi` job alone.
 4. To ship it in the orchestrator, open a StackV pull request that bumps the pinned version and its SHA-256, taken from
    the release's `SHA256SUMS`.
 
 A published version is never rebuilt or retagged. A fix is a new patch release.
+
+## PyPI
+
+The `sensectl` project on PyPI accepts uploads only through trusted publishing, so no API token is stored anywhere.
+PyPI trusts `.github/workflows/release.yml` in `StackV/sensectl`, with no environment: the StackV organization is on a
+legacy GitHub plan, which has no deployment environments. A PyPI owner of the project sets the trust up once, as a
+trusted publisher with owner `StackV`, repository `sensectl`, workflow `release.yml`, and the environment left empty.
+
+Because pushing a `vX.Y.Z` tag publishes to PyPI, the repository's `Release tags` ruleset lets only repository admins
+create, move, or delete `v*` tags. PyPI never accepts the same version twice either, which matches the rule above.
 
 ## Checking a release
 

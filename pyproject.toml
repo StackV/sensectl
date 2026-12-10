@@ -6,10 +6,16 @@ build-backend = "setuptools.build_meta"
 name = "sensectl"
 dynamic = ["version"]
 description = "Zero-dependency CLI for the SENSE Orchestrator REST API"
+readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
+
+[project.urls]
+Source = "https://github.com/StackV/sensectl"
+Changelog = "https://github.com/StackV/sensectl/blob/main/CHANGELOG.md"
+Issues = "https://github.com/StackV/sensectl/issues"
 
 [project.scripts]
 sensectl = "sensectl.__main__:entrypoint"
