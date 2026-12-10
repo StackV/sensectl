@@ -33,15 +33,12 @@ A published version is never rebuilt or retagged. A fix is a new patch release.
 ## PyPI
 
 The `sensectl` project on PyPI accepts uploads only through trusted publishing, so no API token is stored anywhere.
-PyPI trusts the `pypi` job of `.github/workflows/release.yml` in `StackV/sensectl` when it runs in the repository's
-`pypi` environment. Setting that up is done once, by a PyPI owner of the project:
+PyPI trusts `.github/workflows/release.yml` in `StackV/sensectl`, with no environment: the StackV organization is on a
+legacy GitHub plan, which has no deployment environments. A PyPI owner of the project sets the trust up once, as a
+trusted publisher with owner `StackV`, repository `sensectl`, workflow `release.yml`, and the environment left empty.
 
-1. On PyPI, add a trusted publisher with owner `StackV`, repository `sensectl`, workflow `release.yml`, and
-   environment `pypi`. Before the first upload this is a pending publisher, which does not reserve the name.
-2. In the repository's settings, create the `pypi` environment. A required reviewer on it makes each upload wait for
-   approval.
-
-PyPI never accepts the same version twice, which matches the rule above.
+Because pushing a `vX.Y.Z` tag publishes to PyPI, the repository's `Release tags` ruleset lets only repository admins
+create, move, or delete `v*` tags. PyPI never accepts the same version twice either, which matches the rule above.
 
 ## Checking a release
 

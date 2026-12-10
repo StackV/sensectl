@@ -60,9 +60,13 @@ its format is in `docs/agents/specs.md`. Do not restate a handoff contract in a 
 Delegation is optional in every row. Delegate when a separate context genuinely reduces risk or avoids re-deriving work,
 never by default.
 
-Never let two editing agents share a worktree. Parallel read-only work is safe; parallel edits need one isolated
-worktree per agent on its own local branch, applied back one at a time and reviewed before cleanup. Never push a
-temporary branch.
+A separate worktree is for orchestrating several editing agents or for sensitive work such as the plan-first row above;
+a doc fix or a small adjustment can work directly in checkout. Never let two editing agents share a worktree.
+Parallel read-only work is safe; parallel edits need one isolated worktree per agent on its own local branch,
+applied back one at a time and reviewed before cleanup. Never push a temporary branch.
+
+Leave commits to the user unless they ask for one. Work done in a worktree comes back as uncommitted changes applied
+over the checkout, after which the worktree and its branch are removed.
 
 When a user approves a phased plan, implement only the current phase, then stop and report the behavior changed, files
 modified, verification commands and outcomes, and remaining risks. Do not begin the next phase without explicit

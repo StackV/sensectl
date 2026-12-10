@@ -71,9 +71,6 @@ jobs:
     # PyPI never takes a version twice, so the upload comes last, and a failed upload is fixed by re-running this job.
     needs: release
     runs-on: ubuntu-24.04
-    environment:
-      name: pypi
-      url: https://pypi.org/project/sensectl/
     permissions:
       id-token: write
     steps:
