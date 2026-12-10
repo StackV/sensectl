@@ -6,9 +6,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import unquote, urlsplit
 
 from sensectl import EXIT_OK, EXIT_USAGE, SensectlError
 from sensectl.commands import AppContext, make_global_options_parser, missing_subcommand
@@ -42,6 +44,16 @@ LEGACY_ACCOUNT_KEYS = frozenset(
 )
 _LEGACY_GRANTS = ("password", "client_credentials", "device")
 _SHELL_SPACE = " \t\n\v\f\r"
+
+PY_CLIENT_SYSTEM_FILE = Path("/etc/sense-o-auth.yaml")
+PY_CLIENT_HOME_FILE_NAME = ".sense-o-auth.yaml"
+# YAML 1.1 plain scalars as PyYAML's safe_load, which the py-client uses, resolves them.
+_YAML_NULLS = frozenset({"", "~", "null", "Null", "NULL"})
+_YAML_FALSE = frozenset({"false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"})
+_YAML_LINE_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(?:[ \t]+(.*))?\Z")
+# A plain value starting with one of these is a flow collection, block scalar, anchor, alias, tag, or reserved.
+_YAML_NON_SCALAR_STARTS = tuple("[{|>&*!%@`")
+_TOKEN_PATH_RE = re.compile(r"(.*)/realms/([^/]+)/protocol/openid-connect/token/?\Z")
 
 
 def cmd_config_path(args: argparse.Namespace, ctx: AppContext) -> int:
@@ -190,7 +202,221 @@ def _legacy_files(directory: Path) -> list[Path]:
     )
 
 
+def find_py_client_file(
+    explicit: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+    home: Optional[Path] = None,
+    system_file: Optional[Path] = None,
+) -> Path:
+    """Locate a sense-o-py-client auth file: explicit path, $SENSE_AUTH_OVERRIDE, /etc, then the home directory.
+
+    The order after the explicit path is the py-client's own `getConfig`.
+    """
+    environ = os.environ if env is None else env
+    if explicit:
+        return Path(explicit).expanduser()
+    override = environ.get("SENSE_AUTH_OVERRIDE")
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_file():
+            raise SensectlError(f"SENSE_AUTH_OVERRIDE is set, but {path} is not a file", EXIT_USAGE)
+        return path
+    candidates = [
+        PY_CLIENT_SYSTEM_FILE if system_file is None else system_file,
+        (Path.home() if home is None else home) / PY_CLIENT_HOME_FILE_NAME,
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    tried = " or ".join(str(path) for path in candidates)
+    raise SensectlError(
+        f"no py-client auth file at {tried}; pass its path as 'sensectl config migrate --py-client FILE'",
+        EXIT_USAGE,
+    )
+
+
+def parse_py_client_yaml(text: str, source: str) -> tuple[dict[str, tuple[str, bool]], frozenset[str]]:
+    """Read the flat `KEY: value` YAML a py-client auth file holds, without a YAML library.
+
+    Return each top-level key's (text, quoted) pair and the set of keys whose value is not a one-line scalar. Indented
+    lines belong to the key above them whose value was empty or a block scalar, so a nested value under a key sensectl
+    ignores does not stop the import. Errors name the line number, never its text, since the file holds a password.
+    """
+    values: dict[str, tuple[str, bool]] = {}
+    complex_keys: set[str] = set()
+    open_key: Optional[str] = None
+    for line_number, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        stripped = line.strip(" \t")
+        if not stripped or stripped.startswith("#"):
+            continue
+        if line[0] in " \t":
+            if open_key is None:
+                raise SensectlError(f"{source}: line {line_number} is indented under no key", EXIT_USAGE)
+            complex_keys.add(open_key)
+            continue
+        if stripped in ("---", "..."):
+            open_key = None
+            continue
+        match = _YAML_LINE_RE.match(line.rstrip(" \t"))
+        if match is None:
+            raise SensectlError(f"{source}: line {line_number} is not KEY: value", EXIT_USAGE)
+        key, value = match.group(1), match.group(2) or ""
+        complex_keys.discard(key)
+        open_key = None
+        if value[:1] in ("'", '"'):
+            values[key] = (_unquote_yaml(value, source, line_number), True)
+            continue
+        comment = re.search(r"[ \t]#", value)
+        if comment:
+            value = value[: comment.start()]
+        value = value.rstrip(" \t")
+        if value == "" or value.startswith(("|", ">")):
+            open_key = key
+        if value.startswith(_YAML_NON_SCALAR_STARTS):
+            complex_keys.add(key)
+        values[key] = (value, False)
+    return values, frozenset(complex_keys)
+
+
+def _unquote_yaml(value: str, source: str, line_number: int) -> str:
+    quote = value[0]
+    if quote == "'":
+        match = re.match(r"'((?:[^']|'')*)'[ \t]*(?:#.*)?\Z", value)
+        if match:
+            return match.group(1).replace("''", "'")
+    else:
+        match = re.match(r'"([^"\\]*)"[ \t]*(?:#.*)?\Z', value)
+        if match:
+            return match.group(1)
+        if "\\" in value:
+            raise SensectlError(
+                f"{source}: line {line_number} uses a backslash escape; write the value single-quoted instead",
+                EXIT_USAGE,
+            )
+    raise SensectlError(f"{source}: line {line_number} has an unterminated or malformed quoted value", EXIT_USAGE)
+
+
+def _py_client_value(
+    values: Mapping[str, tuple[str, bool]],
+    complex_keys: frozenset[str],
+    key: str,
+    source: str,
+) -> Optional[str]:
+    """Return a key's string value, or None when it is missing, null, or a plain `None`."""
+    if key in complex_keys:
+        raise SensectlError(f"{source}: {key} must be a one-line value", EXIT_USAGE)
+    if key not in values:
+        return None
+    text, quoted = values[key]
+    # YAML reads `None` as a string, so the py-client sends a literal "None" as the secret; it means no value.
+    if not quoted and (text in _YAML_NULLS or text == "None"):
+        return None
+    return text
+
+
+def py_client_to_config(
+    values: Mapping[str, tuple[str, bool]],
+    complex_keys: frozenset[str],
+    source: str,
+) -> tuple[TargetConfig, AccountConfig]:
+    """Convert a py-client auth file to a target and the password-grant account its token request uses.
+
+    TLS checks are off only for an explicit false `verify`, although the py-client also turns them off when the key is
+    missing. The account is not linked to the target here; the caller names both.
+    """
+
+    def required(key: str) -> str:
+        value = _py_client_value(values, complex_keys, key, source)
+        if not value:
+            raise SensectlError(f"{source}: {key} is not set", EXIT_USAGE)
+        return value
+
+    api_endpoint = required("API_ENDPOINT").strip().rstrip("/")
+    if api_endpoint.endswith("/restapi"):
+        api_endpoint = api_endpoint[: -len("/restapi")]
+    orch_url = normalize_orch_url(api_endpoint)
+
+    auth_endpoint = required("AUTH_ENDPOINT").strip()
+    parsed = urlsplit(auth_endpoint)
+    token_path = _TOKEN_PATH_RE.match(parsed.path)
+    if token_path is None or parsed.query or parsed.fragment:
+        raise SensectlError(
+            f"{source}: AUTH_ENDPOINT is not a Keycloak token URL (.../realms/REALM/protocol/openid-connect/token)",
+            EXIT_USAGE,
+        )
+    kc_url = normalize_kc_url(f"{parsed.scheme}://{parsed.netloc}{token_path.group(1)}")
+
+    client_id = required("CLIENT_ID")
+    username = _py_client_value(values, complex_keys, "USERNAME", source)
+    password = _py_client_value(values, complex_keys, "PASSWORD", source)
+    if not (username and password):
+        raise SensectlError(f"{source}: USERNAME and PASSWORD must both be set", EXIT_USAGE)
+    secret = _py_client_value(values, complex_keys, "SECRET", source)
+
+    if "verify" in complex_keys:
+        raise SensectlError(f"{source}: verify must be a one-line value", EXIT_USAGE)
+    verify = values.get("verify")
+    insecure = verify is not None and not verify[1] and verify[0] in _YAML_FALSE
+
+    target = TargetConfig(orch_url=orch_url, insecure_tls=insecure)
+    account = AccountConfig(
+        grant="password",
+        kc_url=kc_url,
+        kc_realm=unquote(token_path.group(2)),
+        kc_client_id=client_id,
+        kc_client_secret=secret or None,
+        username=username,
+        password=password,
+        kc_insecure_tls=insecure,
+    )
+    return target, account
+
+
+def _cmd_config_migrate_py_client(args: argparse.Namespace, ctx: AppContext) -> int:
+    path = find_py_client_file(args.py_client)
+    if not path.is_file():
+        raise SensectlError(f"no py-client auth file at {path}", EXIT_USAGE)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SensectlError(f"{path}: could not read: {exc}", EXIT_USAGE) from exc
+    values, complex_keys = parse_py_client_yaml(text, str(path))
+    target, account = py_client_to_config(values, complex_keys, str(path))
+    name = args.name or urlsplit(target.orch_url).hostname or ""
+    validate_name("target", name)
+    target.default_account = name
+
+    config = load_config(ctx.paths.config_file)
+    sys.stdout.write(f"Py-client file: {path}\n")
+    existing = [f"{kind} '{name}'" for kind, store in (("target", config.targets), ("account", config.accounts))
+                if name in store]
+    if existing and not args.overwrite:
+        sys.stdout.write(
+            f"  skipped target '{name}' and account '{name}' ({' and '.join(existing)} already exists; "
+            "pass --overwrite to replace, or --name to choose another name)\n"
+        )
+        sys.stdout.write("Imported 0, skipped 2, failed 0.\n")
+        return EXIT_OK
+
+    config.targets[name] = target
+    config.accounts[name] = account
+    save_config(ctx.paths.config_file, config)
+    sys.stdout.write(f"  imported target '{name}'\n  imported account '{name}'\n")
+    sys.stdout.write("Imported 2, skipped 0, failed 0.\n")
+    sys.stdout.write(f"Config written to {ctx.paths.config_file}; the py-client file was left untouched.\n")
+    if config.default_target is None:
+        sys.stdout.write(f"Choose a default target with: sensectl target use {name}\n")
+    return EXIT_OK
+
+
 def cmd_config_migrate(args: argparse.Namespace, ctx: AppContext) -> int:
+    if args.py_client is not None:
+        if args.dir is not None:
+            raise SensectlError("pass either a legacy DIR or --py-client, not both", EXIT_USAGE)
+        return _cmd_config_migrate_py_client(args, ctx)
+    if args.name is not None:
+        raise SensectlError("--name applies only with --py-client", EXIT_USAGE)
     home = find_legacy_home(args.dir)
     if not home.is_dir():
         raise SensectlError(
@@ -280,14 +506,31 @@ def register_config_parser(subparsers: Any) -> None:
     p_migrate = config_sub.add_parser(
         "migrate",
         parents=[common],
-        help="Import legacy .sense-api targets and accounts into the sensectl config.",
+        help="Import legacy .sense-api or sense-o-py-client settings into the sensectl config.",
         description=(
             "Read targets/*.env and accounts/*.env from a legacy .sense-api directory and add them to the sensectl "
-            "config. The source files are never modified. Without DIR, uses $SENSE_API_HOME, then the current git "
-            "checkout's .sense-api (the main checkout, from a linked worktree)."
+            "config. Without DIR, uses $SENSE_API_HOME, then the current git checkout's .sense-api (the main "
+            "checkout, from a linked worktree). With --py-client, read a sense-o-py-client sense-o-auth.yaml instead "
+            "and add one target and one account. The source files are never modified."
         ),
     )
     p_migrate.add_argument("dir", nargs="?", default=None, help="Legacy .sense-api directory.")
+    p_migrate.add_argument(
+        "--py-client",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="FILE",
+        help=(
+            "Import a sense-o-py-client auth file; without FILE, uses $SENSE_AUTH_OVERRIDE, then "
+            "/etc/sense-o-auth.yaml, then ~/.sense-o-auth.yaml."
+        ),
+    )
+    p_migrate.add_argument(
+        "--name",
+        default=None,
+        help="Name for the target and account imported with --py-client (default: the orchestrator's host name).",
+    )
     p_migrate.add_argument(
         "--overwrite",
         action="store_true",

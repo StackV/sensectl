@@ -183,7 +183,7 @@ The version check, `orchestrator_version`, always asks the orchestrator, whateve
 leaves that memory as it was. It is a WARN, with the address of the matching `sensectl` as its hint, when the version is
 outside the range or cannot be read, so it never changes the exit code by itself.
 
-## Importing the old script's files
+## Importing older configurations
 
 The retired Bash script this tool replaced kept `KEY=VALUE` files in a gitignored `.sense-api/` directory of a StackV
 checkout. `config migrate [DIR]` reads `targets/*.env` and `accounts/*.env` from `DIR`, `$SENSE_API_HOME`, or the
@@ -191,3 +191,12 @@ checkout. `config migrate [DIR]` reads `targets/*.env` and `accounts/*.env` from
 sensectl config. It leaves the source files alone, skips names that already exist unless `--overwrite` is passed, and
 exits 2 if any file failed to import. A device account arrives without its saved login, so run `login -a NAME` for
 each.
+
+`config migrate --py-client [FILE]` imports the `sense-o-auth.yaml` of sense-o-py-client. Without `FILE`, it looks
+where the py-client does: `$SENSE_AUTH_OVERRIDE`, then `/etc/sense-o-auth.yaml`, then `~/.sense-o-auth.yaml`. The
+file becomes a target for `API_ENDPOINT` and a `password` account for `AUTH_ENDPOINT`, `CLIENT_ID`, `SECRET`,
+`USERNAME`, and `PASSWORD`, both named after the orchestrator's host unless `--name` gives another, with the account as
+the target's default. `verify: False` turns off TLS checks on both, but a missing `verify` leaves them on, although the
+py-client turns them off. A `SECRET` of `None` means the account has no client secret. Cached tokens and the
+py-client's other keys are ignored, and the file must hold one-line `KEY: value` entries for the keys it imports. If
+either name already exists, both are skipped unless `--overwrite` is passed.

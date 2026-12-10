@@ -14,16 +14,17 @@ Every orchestrator serves its bundled copy at `/StackV-web/cli/sensectl` and its
 `/StackV-web/cli/SHA256SUMS`, matched to that deployment. Setup instructions are at `/StackV-web/cli/` for people and
 `/StackV-web/cli/SKILL.md` for agents.
 
-Each GitHub release attaches the same single-file executable and its `SHA256SUMS`:
+Each GitHub release attaches the same single-file executable and its `SHA256SUMS`. These commands fetch the latest
+release; replace `latest/download` with `download/vX.Y.Z` for a given one:
 
 ```bash
-curl -fLO https://github.com/StackV/sensectl/releases/download/v0.4.0/sensectl
-curl -fLO https://github.com/StackV/sensectl/releases/download/v0.4.0/SHA256SUMS
+curl -fLO https://github.com/StackV/sensectl/releases/latest/download/sensectl
+curl -fLO https://github.com/StackV/sensectl/releases/latest/download/SHA256SUMS
 shasum -a 256 -c SHA256SUMS && chmod +x sensectl && mv sensectl ~/.local/bin/
 ```
 
 `pipx install sensectl` installs the latest release from PyPI as a package with a `sensectl` command, and
-`pipx install sensectl==0.4.0` installs a given one.
+`pipx install sensectl==X.Y.Z` installs a given one.
 
 From a checkout, `bin/sensectl` runs the package in place with no build step. Link it onto your `PATH` and it follows
 whatever branch is checked out:
@@ -44,18 +45,11 @@ zipapp with a `#!/usr/bin/env python3` shebang.
 
 ## Versioning
 
-`sensectl/release.json` holds both values `sensectl version` prints:
-
-```json
-{
-  "cli_version": "0.4.0",
-  "supported_sense_o": ">=26.09, <28.0"
-}
-```
-
-`supported_sense_o` is the range of orchestrator releases this CLI works with, and it must have both a lower and an
-upper bound; `build.py` refuses an open-ended range. An agent following a deployment's `SKILL.md` reuses an installed
-copy only when `cli_version` matches the bundled copy and `supported_sense_o` covers the deployment's version.
+[`sensectl/release.json`](https://github.com/StackV/sensectl/blob/main/sensectl/release.json) holds both values
+`sensectl version` prints: `cli_version`, the release's own version, and `supported_sense_o`, the range of
+orchestrator releases this CLI works with. The range must have both a lower and an upper bound; `build.py` refuses an
+open-ended one. An agent following a deployment's `SKILL.md` reuses an installed copy only when `cli_version` matches
+the bundled copy and `supported_sense_o` covers the deployment's version.
 
 `release.json` sits inside the package and is read as package data, so a checkout, the executable, and a pip install all
 report the same two values. How a release is cut is in

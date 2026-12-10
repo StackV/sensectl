@@ -2,6 +2,11 @@
 
 User-visible changes to `sensectl`, newest first. Each release's section becomes its GitHub release notes.
 
+## 0.4.1 - 2026-12-10
+
+`config migrate --py-client [FILE]` imports a sense-o-py-client `sense-o-auth.yaml` as a target and a password-grant
+account, found where the py-client looks for it when `FILE` is omitted.
+
 ## 0.4.0 - 2026-12-10
 
 Releases are published to PyPI as well as GitHub, so `pipx install sensectl` installs the latest one.

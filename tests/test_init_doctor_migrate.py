@@ -32,7 +32,7 @@ from sensectl.cache import (
     version_check_path,
 )
 from sensectl.cli import main
-from sensectl.commands.config_cmd import find_legacy_home
+from sensectl.commands.config_cmd import find_legacy_home, find_py_client_file
 from sensectl.commands.init_cmd import _has_desktop
 from sensectl.config import AccountConfig, Config, TargetConfig, load_config, save_config
 from test_keycloak import MockOIDCServer, _free_local_port, _http_get_raw, make_jwt
@@ -813,6 +813,179 @@ class ConfigMigrateTests(_TempDirTestCase):
         with mock.patch("sensectl.commands.config_cmd.subprocess.run", side_effect=FileNotFoundError):
             found = find_legacy_home(None, env={}, cwd=self.root)
         self.assertEqual(found, self.root / ".sense-api")
+
+
+# Laid out like a deployed /etc/sense-o-auth.yaml: alternates and spare credentials are commented out, SECRET is the
+# py-client's `None`, and the token URL has no /auth prefix.
+PY_CLIENT_FILE = """CLIENT_ID: Portal
+SECRET: None
+
+# CLIENT_ID: StackV
+# SECRET: commented-secret
+
+# production
+AUTH_ENDPOINT: https://sense-o.example.org:8543/realms/StackV/protocol/openid-connect/token
+API_ENDPOINT: https://sense-o.example.org:8443/StackV-web/restapi
+
+# development
+# AUTH_ENDPOINT: https://dev.example.org:8543/realms/StackV/protocol/openid-connect/token
+# API_ENDPOINT: https://dev.example.org:8443/StackV-web/restapi
+
+# USERNAME: spare-user
+# PASSWORD: spare-pass
+
+USERNAME: tester
+PASSWORD: py-pass-1
+
+verify: False
+# verify: True
+"""
+
+
+class ConfigMigratePyClientTests(_TempDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.auth_file = self.root / "sense-o-auth.yaml"
+        self.auth_file.write_text(PY_CLIENT_FILE, encoding="utf-8")
+
+    def _migrate(self, *extra: str, env: Optional[dict[str, str]] = None) -> tuple[int, str, str]:
+        return _run_cli(self.base_args + ["config", "migrate", *extra], env=env)
+
+    def test_imports_a_deployed_file_as_a_linked_target_and_password_account(self) -> None:
+        before = (self.auth_file.read_bytes(), self.auth_file.stat().st_mtime_ns)
+        code, out, err = self._migrate("--py-client", str(self.auth_file))
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual((self.auth_file.read_bytes(), self.auth_file.stat().st_mtime_ns), before)
+        self.assertIn("Imported 2, skipped 0, failed 0.", out)
+        self.assertIn("sensectl target use sense-o.example.org", out)
+        self.assertNotIn("py-pass-1", out + err)
+        self.assertEqual(stat.S_IMODE(self.config_file.stat().st_mode), 0o600)
+
+        config = load_config(self.config_file)
+        target = config.targets["sense-o.example.org"]
+        self.assertEqual(target.orch_url, "https://sense-o.example.org:8443")
+        self.assertEqual(target.default_account, "sense-o.example.org")
+        self.assertTrue(target.insecure_tls)
+        self.assertFalse(target.allow_writes)
+        account = config.accounts["sense-o.example.org"]
+        self.assertEqual(account.grant, "password")
+        self.assertEqual(account.kc_url, "https://sense-o.example.org:8543")
+        self.assertEqual(account.kc_realm, "StackV")
+        self.assertEqual(account.kc_client_id, "Portal")
+        self.assertEqual((account.username, account.password), ("tester", "py-pass-1"))
+        self.assertIsNone(account.kc_client_secret)
+        self.assertTrue(account.kc_insecure_tls)
+
+    def test_reads_yaml_scalars_as_the_py_client_does_and_ignores_other_keys(self) -> None:
+        self.auth_file.write_text(
+            "---\n"
+            "AUTH_ENDPOINT: https://kc.example.org/auth/realms/Dev%20Realm/protocol/openid-connect/token\n"
+            "API_ENDPOINT: 'https://orch.example.org/StackV-web/restapi/'\n"
+            "CLIENT_ID: StackV  # the public client\n"
+            "SECRET: \"api key\"\n"
+            "USERNAME: 'o''brien'\n"
+            "PASSWORD: pa#ss word # trailing comment\n"
+            "ACCESS_TOKEN: ignored-token\n"
+            "SITERM_VERIFY: false\n"
+            "headers:\n"
+            "  Accept: application/json\n",
+            encoding="utf-8",
+        )
+        code, _, err = self._migrate("--py-client", str(self.auth_file), "--name", "dev")
+        self.assertEqual(code, EXIT_OK, err)
+        config = load_config(self.config_file)
+        self.assertEqual(config.targets["dev"].orch_url, "https://orch.example.org")
+        self.assertFalse(config.targets["dev"].insecure_tls)
+        account = config.accounts["dev"]
+        self.assertEqual((account.kc_url, account.kc_realm), ("https://kc.example.org/auth", "Dev Realm"))
+        self.assertEqual((account.kc_client_id, account.kc_client_secret), ("StackV", "api key"))
+        self.assertEqual((account.username, account.password), ("o'brien", "pa#ss word"))
+        self.assertFalse(account.kc_insecure_tls)
+
+    def test_tls_checks_stay_on_unless_verify_is_a_false_plain_scalar(self) -> None:
+        for verify_line in ("", "verify: 'False'\n", "verify: /etc/ssl/ca.pem\n", "verify: true\n"):
+            with self.subTest(verify_line=verify_line):
+                self.auth_file.write_text(PY_CLIENT_FILE.replace("verify: False\n", verify_line), encoding="utf-8")
+                code, _, err = self._migrate("--py-client", str(self.auth_file), "--overwrite")
+                self.assertEqual(code, EXIT_OK, err)
+                config = load_config(self.config_file)
+                self.assertFalse(config.targets["sense-o.example.org"].insecure_tls)
+                self.assertFalse(config.accounts["sense-o.example.org"].kc_insecure_tls)
+
+    def test_invalid_files_fail_without_writing_config_or_echoing_lines(self) -> None:
+        cases = (
+            (PY_CLIENT_FILE.replace("USERNAME: tester\n", ""), "USERNAME and PASSWORD must both be set"),
+            (PY_CLIENT_FILE.replace("PASSWORD: py-pass-1", "PASSWORD: None"), "USERNAME and PASSWORD must both be set"),
+            (PY_CLIENT_FILE.replace("/protocol/openid-connect/token", ""), "AUTH_ENDPOINT is not a Keycloak token URL"),
+            (PY_CLIENT_FILE.replace("API_ENDPOINT", "# API_ENDPOINT", 1), "API_ENDPOINT is not set"),
+            (PY_CLIENT_FILE.replace("PASSWORD: py-pass-1", "PASSWORD py-pass-1"), "line 19 is not KEY: value"),
+            (PY_CLIENT_FILE.replace("PASSWORD: py-pass-1", "PASSWORD: |\n  py-pass-1"), "PASSWORD must be a one-line"),
+            (PY_CLIENT_FILE.replace("PASSWORD: py-pass-1", 'PASSWORD: "py-pass-1\\n"'), "line 19 uses a backslash"),
+            ("  PASSWORD: py-pass-1\n", "line 1 is indented under no key"),
+        )
+        for text, message in cases:
+            with self.subTest(message=message):
+                self.auth_file.write_text(text, encoding="utf-8")
+                code, out, err = self._migrate("--py-client", str(self.auth_file))
+                self.assertEqual(code, EXIT_USAGE)
+                self.assertIn(message, err)
+                self.assertNotIn("py-pass-1", out + err)
+                self.assertFalse(self.config_file.exists())
+
+    def test_existing_names_skip_both_entries_unless_overwrite(self) -> None:
+        save_config(
+            self.config_file,
+            Config(accounts={"prod": AccountConfig(grant="device", kc_url="https://keep-kc.example.org")}),
+        )
+        code, out, err = self._migrate("--py-client", str(self.auth_file), "--name", "prod")
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("Imported 0, skipped 2, failed 0.", out)
+        self.assertIn("account 'prod' already exists", out)
+        config = load_config(self.config_file)
+        self.assertEqual(list(config.targets), [])
+        self.assertEqual(config.accounts["prod"].grant, "device")
+
+        code, out, err = self._migrate("--py-client", str(self.auth_file), "--name", "prod", "--overwrite")
+        self.assertEqual(code, EXIT_OK, err)
+        config = load_config(self.config_file)
+        self.assertEqual(config.targets["prod"].default_account, "prod")
+        self.assertEqual(config.accounts["prod"].grant, "password")
+
+    def test_discovery_uses_explicit_path_then_override_then_etc_then_home(self) -> None:
+        home = self.root / "home"
+        home.mkdir()
+        system_file = self.root / "etc" / "sense-o-auth.yaml"
+        home_file = home / ".sense-o-auth.yaml"
+        home_file.write_text(PY_CLIENT_FILE, encoding="utf-8")
+
+        def find(explicit: Optional[str] = None, env: Optional[dict[str, str]] = None) -> Path:
+            return find_py_client_file(explicit, env=env or {}, home=home, system_file=system_file)
+
+        self.assertEqual(find(), home_file)
+        system_file.parent.mkdir()
+        system_file.write_text(PY_CLIENT_FILE, encoding="utf-8")
+        self.assertEqual(find(), system_file)
+        self.assertEqual(find(env={"SENSE_AUTH_OVERRIDE": str(self.auth_file)}), self.auth_file)
+        self.assertEqual(find(str(home_file), env={"SENSE_AUTH_OVERRIDE": str(self.auth_file)}), home_file)
+        with self.assertRaisesRegex(Exception, "SENSE_AUTH_OVERRIDE is set"):
+            find(env={"SENSE_AUTH_OVERRIDE": str(self.root / "missing.yaml")})
+        system_file.unlink()
+        home_file.unlink()
+        with self.assertRaisesRegex(Exception, "no py-client auth file"):
+            find()
+
+        code, out, err = self._migrate("--py-client", env={"SENSE_AUTH_OVERRIDE": str(self.auth_file)})
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn(f"Py-client file: {self.auth_file}", out)
+
+    def test_py_client_options_do_not_mix_with_the_legacy_import(self) -> None:
+        code, _, err = self._migrate(str(self.root), "--py-client", str(self.auth_file))
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("not both", err)
+        code, _, err = self._migrate(str(self.root), "--name", "x")
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("--name applies only with --py-client", err)
+        self.assertFalse(self.config_file.exists())
 
 
 if __name__ == "__main__":
