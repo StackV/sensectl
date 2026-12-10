@@ -2,11 +2,14 @@
 
 User-visible changes to `sensectl`, newest first. Each release's section becomes its GitHub release notes.
 
-## Unreleased
+## 0.3.2 - 2026-12-10
 
 The executable builds reproducibly: building a release's tag on any platform gives the same bytes as the published
 `sensectl`, so anyone can check a download against its source. To get there it stores its files uncompressed, which
 grows it from about 51 KB to about 180 KB.
+
+`auth token --json` prints the access token with its type and expiry, so a program that calls `sensectl` for tokens
+can reuse one until it expires instead of asking before every request.
 
 ## 0.3.1 - 2026-12-09
 

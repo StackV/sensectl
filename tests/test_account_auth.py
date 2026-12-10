@@ -356,6 +356,21 @@ class AuthCommandTests(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertEqual(out, f"{self.server.access_token}\n")
 
+        # `auth token --json` adds the type and the expiry truncated to whole seconds, and never the refresh token
+        cache_file = token_cache_path(Path(self.cache_dir), "alice")
+        cached = json.loads(cache_file.read_text())
+        cached["expires_at"] = 1900000000.9
+        cache_file.write_text(json.dumps(cached))
+        code, out, err = _run_cli(self.base_args + ["auth", "token", "--json"])
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        self.assertNotIn("rt-1", out)
+        self.assertEqual(
+            json.loads(out),
+            {"access_token": self.server.access_token, "token_type": "Bearer", "expires_at": 1900000000},
+        )
+        self.assertIsInstance(json.loads(out)["expires_at"], int)
+
         code, _, err = _run_cli(self.base_args + ["auth", "token"], env={"SENSECTL_TARGET": "local"})
         self.assertEqual(code, EXIT_AUTH, err)
 
