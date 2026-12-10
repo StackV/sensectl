@@ -2,7 +2,7 @@
 
 User-visible changes to `sensectl`, newest first. Each release's section becomes its GitHub release notes.
 
-## Unreleased
+## 0.3.2 - 2026-12-10
 
 The executable builds reproducibly: building a release's tag on any platform gives the same bytes as the published
 `sensectl`, so anyone can check a download against its source. To get there it stores its files uncompressed, which
