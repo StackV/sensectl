@@ -21,6 +21,7 @@ from sensectl.config import (
 )
 from sensectl.http_client import BodyInput, HttpResponse, http_request, resolve_api_url
 from sensectl.keycloak import get_access_token, verify_target_keycloak
+from sensectl.version_check import check_orchestrator_version
 
 READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # 304 Not Modified is absent: it answers a conditional request and carries no Location.
@@ -186,13 +187,14 @@ def cmd_api(args: argparse.Namespace, ctx: AppContext) -> int:
         raise SensectlError(f"unknown target '{target_name}'", EXIT_USAGE)
 
     method = _normalize_method(args.method)
-    # Enforce the write guard before any Keycloak check or token request.
+    # Enforce the write guard before any request, the version check included.
     guard_write(method, target_name, target, allow_write=args.allow_write)
 
     user_headers = _parse_headers(args.header)
     query_params = _parse_query_params(args.query)
     full_url, request_target = resolve_api_url(target.orch_url, args.path, query_params=query_params)
     data_file = _validate_data_file(args.data)
+    check_orchestrator_version(ctx.paths.cache_dir, target_name, target)
 
     token: Optional[str] = None
     if args.anon:

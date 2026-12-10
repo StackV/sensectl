@@ -6,6 +6,7 @@ from importlib import resources
 import json
 from pathlib import Path
 import re
+from typing import Optional
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -16,6 +17,9 @@ EXIT_NETWORK = 5
 
 _LOWER_BOUND_RE = re.compile(r"^(>=|>)\s*[0-9]+(?:\.[0-9]+)*$")
 _UPPER_BOUND_RE = re.compile(r"^(<=|<)\s*[0-9]+(?:\.[0-9]+)*$")
+_BOUND_RE = re.compile(r"(>=|>|<=|<)\s*([0-9]+(?:\.[0-9]+)*)")
+# A part is capped at nine digits: longer is no release number, and int() refuses one past 4300 digits.
+_VERSION_RE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9})*")
 
 
 class SensectlError(Exception):
@@ -38,6 +42,30 @@ def validate_supported_sense_o(spec: str) -> str:
             f"(for example '>=26.09, <27.0'), got {spec!r}"
         )
     return ", ".join(clauses)
+
+
+def _version_key(version: str, length: int) -> tuple[int, ...]:
+    parts = [int(part) for part in version.split(".")]
+    return tuple(parts + [0] * (length - len(parts)))
+
+
+def version_in_range(version: str, spec: str) -> Optional[bool]:
+    """Return whether a version satisfies every clause of a range such as '>=26.09, <28.0'.
+
+    Both sides compare as dotted integers padded with zeros, so 26.9 equals 26.09 and 28 equals 28.0. The range must
+    have passed validate_supported_sense_o. Return None when the version is not dotted integers, which callers treat
+    as unknown.
+    """
+    if not _VERSION_RE.fullmatch(version):
+        return None
+    for clause in spec.split(","):
+        operator, bound = _BOUND_RE.fullmatch(clause.strip()).groups()
+        length = max(version.count("."), bound.count(".")) + 1
+        left, right = _version_key(version, length), _version_key(bound, length)
+        satisfied = {">=": left >= right, ">": left > right, "<=": left <= right, "<": left < right}[operator]
+        if not satisfied:
+            return False
+    return True
 
 
 def load_release_metadata(release_file: Path) -> tuple[str, str]:
@@ -85,4 +113,5 @@ __all__ = [
     "__version__",
     "load_release_metadata",
     "validate_supported_sense_o",
+    "version_in_range",
 ]

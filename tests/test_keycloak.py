@@ -87,6 +87,18 @@ def _free_local_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def version_response(system_version: Any) -> tuple[int, bytes]:
+    """Return the (status, body) a fake orchestrator answers /system/version with, as its system_version describes."""
+    if system_version is None:
+        return 404, b'{"error":"not_found"}'
+    if isinstance(system_version, tuple):
+        return system_version
+    if isinstance(system_version, bytes):
+        return 200, system_version
+    payload = {"version": system_version, "git.commit.id.abbrev": "abc1234"}
+    return 200, json.dumps(payload).encode("utf-8")
+
+
 class MockOIDCServer:
     """Real localhost HTTP server emulating both Keycloak OIDC endpoints and orchestrator /system/info."""
 
@@ -94,6 +106,9 @@ class MockOIDCServer:
         self.requests: list[dict[str, Any]] = []
         self.system_info_status = 200
         self.system_info_payload: dict[str, Any] = {}
+        # None answers /system/version with 404; a str is served as its version key, bytes as the whole body, and a
+        # (status, bytes) pair as is.
+        self.system_version: Any = None
         self.well_known_status = 200
         self.well_known_payload: Optional[dict[str, Any]] = None
         self.token_status = 200
@@ -120,10 +135,20 @@ class MockOIDCServer:
             def do_GET(self) -> None:
                 parsed = urlsplit(self.path)
                 query = parse_qs(parsed.query, keep_blank_values=True)
-                parent.requests.append({"method": "GET", "path": parsed.path, "query": query})
+                headers = {key.lower(): value for key, value in self.headers.items()}
+                parent.requests.append({"method": "GET", "path": parsed.path, "query": query, "headers": headers})
 
                 if parsed.path == "/StackV-web/restapi/system/info":
                     self._write_json(parent.system_info_status, parent.system_info_payload)
+                    return
+
+                if parsed.path == "/StackV-web/restapi/system/version":
+                    status, body = version_response(parent.system_version)
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
 
                 if parsed.path.endswith("/.well-known/openid-configuration"):

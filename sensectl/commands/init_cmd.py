@@ -25,7 +25,9 @@ from sensectl.config import (
     save_config,
     validate_name,
 )
+from sensectl.cache import delete_version_check
 from sensectl.keycloak import INTERACTIVE_GRANTS
+from sensectl.version_check import check_orchestrator_version
 
 _INIT_PROBE_HINT = "pass --insecure-tls for self-signed certs"
 
@@ -180,9 +182,12 @@ def cmd_init(args: argparse.Namespace, ctx: AppContext) -> int:
     sys.stdout.write(f"Defaults set: target '{target_name}', account '{account_name}'.\n")
 
     if args.no_login:
+        check_orchestrator_version(ctx.paths.cache_dir, target_name, config.targets[target_name], fresh=True)
         sys.stderr.write(f"Skipped login; sign in later with: sensectl login -a {account_name}\n")
         return EXIT_OK
 
+    # Login runs the version check for the target; without a marker it asks the orchestrator, once.
+    delete_version_check(ctx.paths.cache_dir, target_name)
     login_args = argparse.Namespace(
         target=target_name,
         account=account_name,

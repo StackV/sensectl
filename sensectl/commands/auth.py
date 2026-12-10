@@ -32,6 +32,7 @@ from sensectl.keycloak import (
     logout_account,
     verify_target_keycloak,
 )
+from sensectl.version_check import check_orchestrator_version
 
 
 def _resolve_target_and_account(
@@ -84,6 +85,7 @@ def cmd_auth_login(args: argparse.Namespace, ctx: AppContext) -> int:
         raise SensectlError("--redirect-port is only supported for grant 'pkce'", EXIT_USAGE)
 
     if target_name is not None and target is not None:
+        check_orchestrator_version(ctx.paths.cache_dir, target_name, target)
         verify_target_keycloak(ctx.paths.cache_dir, account_name, account, target_name, target)
 
     if account.grant == "pkce":
@@ -129,6 +131,7 @@ def cmd_auth_whoami(args: argparse.Namespace, ctx: AppContext) -> int:
         account_flag=args.account,
     )
     if target_name is not None and target is not None:
+        check_orchestrator_version(ctx.paths.cache_dir, target_name, target)
         verify_target_keycloak(ctx.paths.cache_dir, account_name, account, target_name, target)
 
     token = get_access_token(ctx.paths.cache_dir, account_name, account)
@@ -145,6 +148,7 @@ def cmd_auth_token(args: argparse.Namespace, ctx: AppContext) -> int:
         account_flag=args.account,
     )
     if target_name is not None and target is not None:
+        check_orchestrator_version(ctx.paths.cache_dir, target_name, target)
         verify_target_keycloak(ctx.paths.cache_dir, account_name, account, target_name, target)
 
     entry = get_token_entry(ctx.paths.cache_dir, account_name, account)

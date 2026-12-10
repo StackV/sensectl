@@ -144,16 +144,44 @@ refresh token it only deletes the cached token and contacts no server.
 
 A target refuses POST, PUT, PATCH, and DELETE with exit 4 unless it was saved with `allow_writes` on
 (`target set NAME --allow-writes`). `--allow-write` overrides that for one call, and the refusal happens before any
-Keycloak check or token request. An agent passes it only after the user has approved that specific write, the same as
-any other outward-facing action. Shared and production targets should stay read-only, which is what `init` and
-`target add` create.
+request, to the orchestrator or to Keycloak. An agent passes it only after the user has approved that specific write,
+the same as any other outward-facing action. Shared and production targets should stay read-only, which is what `init`
+and `target add` create.
+
+## Orchestrator version
+
+Each release of `sensectl` supports a range of SENSE-O releases, which `sensectl version` prints. These commands ask the
+target for its version at `/system/version`, without a token:
+
+- `api`, before anything else it sends
+- `login`, `whoami`, and `auth token`, before anything else they send, when a target is named with `-t` or
+  `SENSECTL_TARGET`, whether or not the target's `kc_check` is on
+- `target add`, unless `--no-discover` is given, and `init`, once the target is saved
+
+When the version falls outside that range, the command prints one warning to stderr naming the copy of `sensectl` that
+matches the orchestrator:
+
+```text
+sensectl: warning: target 'prod' runs SENSE-O 28.1, outside this sensectl's supported range >=26.09, <28.0; the copy
+matched to it is at https://sense-o.example.net/StackV-web/cli/sensectl
+```
+
+The command still runs, and its output and exit code are what they would be without the warning. The answer is
+remembered for an hour per target, and changing the target's settings starts over. `target add` and `init` always ask
+the orchestrator rather than use that memory. An orchestrator that does not report a version, or answers in a form
+`sensectl` cannot read, costs one request an hour and prints nothing.
 
 ## Checking the setup
 
 `doctor` checks the Python runtime, the config and cache permissions, that the target answers and reports
-`/system/info`, that Keycloak publishes its OIDC metadata, that the target and account agree on the Keycloak, and the
-cached session. It reports each check as PASS, WARN, or FAIL, exits 1 if any fail, and never opens a browser or prints a
-token. `--json` is for automation, and `config doctor` is the same command.
+`/system/info`, the target's SENSE-O version against the range `sensectl` supports, that Keycloak publishes its OIDC
+metadata, that the target and account agree on the Keycloak, and the cached session. It reports each check as PASS,
+WARN, or FAIL, exits 1 if any fail, and never opens a browser or prints a token. `--json` is for automation, and
+`config doctor` is the same command.
+
+The version check, `orchestrator_version`, always asks the orchestrator, whatever an earlier command remembered, and
+leaves that memory as it was. It is a WARN, with the address of the matching `sensectl` as its hint, when the version is
+outside the range or cannot be read, so it never changes the exit code by itself.
 
 ## Importing the old script's files
 

@@ -6,6 +6,12 @@ User-visible changes to `sensectl`, newest first. Each release's section becomes
 
 Releases are published to PyPI as well as GitHub, so `pipx install sensectl` installs the latest one.
 
+`api`, `login`, `whoami`, `auth token` given a target, `target add` with discovery, and `init` warn on stderr when the
+target's SENSE-O version is outside the range this release supports, and name the copy of `sensectl` bundled with that
+orchestrator. `api`, `login`, `whoami`, and `auth token` ask the orchestrator at most once an hour per target, `target
+add` and `init` ask every time, and the command itself runs as before. `doctor` reports the same comparison as an
+`orchestrator_version` check, which is a warning and never fails the run.
+
 ## 0.3.2 - 2026-12-10
 
 The executable builds reproducibly: building a release's tag on any platform gives the same bytes as the published
