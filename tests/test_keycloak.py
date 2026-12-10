@@ -42,6 +42,7 @@ from sensectl.config import AccountConfig, TargetConfig
 from sensectl.keycloak import (
     build_whoami_claims,
     get_access_token,
+    get_token_entry,
     inspect_auth_status,
     login_device,
     login_pkce,
@@ -614,8 +615,10 @@ class KeycloakFlowTests(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
 
         with mock.patch.dict(os.environ, {"TEST_SENSE_PW": "p$#&1"}):
-            token = get_access_token(self.cache_dir, "pw", pw_acct, now=1000.0)
+            entry = get_token_entry(self.cache_dir, "pw", pw_acct, now=1000.0)
+        token = entry.access_token
         self.assertEqual(token, self.server.access_token)
+        self.assertEqual(entry.expires_at, 1300.0)
         token_reqs = [r for r in self.server.requests if r["path"].endswith("/token")]
         self.assertEqual(len(token_reqs), 1)
         self.assertEqual(token_reqs[0]["form"]["grant_type"], "password")
@@ -667,7 +670,8 @@ class KeycloakFlowTests(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
 
         # At 1271.0 (29s left, inside 30s leeway), silent refresh triggers and rotates rt-1 -> rt-2
-        get_access_token(self.cache_dir, "dev", account, now=1271.0)
+        refreshed = get_token_entry(self.cache_dir, "dev", account, now=1271.0)
+        self.assertEqual(refreshed.expires_at, 1571.0)
         self.assertEqual(len(self.server.requests), 1)
         self.assertEqual(self.server.requests[0]["form"]["refresh_token"], "rt-1")
         cached = load_token_cache(self.cache_dir, "dev", account)

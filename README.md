@@ -1,8 +1,8 @@
 # sensectl
 
 `sensectl` is the command-line client for the SENSE Orchestrator. It handles signs in to Keycloak authentication
-servers, manages named targets and accounts, and serves as a toolkit for SENSE-O operations and support. It uses only
-the Python 3.9 standard library, so it runs anywhere a `python3` does, with zero-dependencies and nothing to install.
+servers, manages named targets and accounts, and serves as a toolkit for SENSE-O operations and support. It runs as a
+zero-dependency Python3 app with nothing to install.
 
 How to use it (targets, accounts, grants, the write guard, exit codes, and `doctor`) is in
 [`docs/usage.md`](docs/usage.md). `sensectl --help` and `sensectl COMMAND --help` are the full reference.

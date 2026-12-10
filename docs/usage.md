@@ -109,6 +109,10 @@ Tokens are reused until 30 seconds before they expire, and a `pkce` or `device` 
 token with no browser step. After editing an account, log out to end the previous session, then sign in again.
 Passwords, secrets, and tokens never appear in process arguments or output, and only `auth token` prints a token.
 
+`auth token` prints the access token alone, for `$(...)` in a shell. A program that keeps the token between calls can
+use `auth token --json`, which prints `{"access_token": ..., "token_type": "Bearer", "expires_at": ...}` with the
+expiry in epoch seconds, and should ask again a little before that time, as `sensectl` does.
+
 ## Signing in through a browser
 
 `login` signs in an account that uses `pkce` or `device`, and names the user when it finishes.

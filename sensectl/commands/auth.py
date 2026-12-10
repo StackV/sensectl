@@ -25,6 +25,7 @@ from sensectl.keycloak import (
     build_whoami_claims,
     decode_jwt_payload,
     get_access_token,
+    get_token_entry,
     inspect_auth_status,
     login_device,
     login_pkce,
@@ -146,8 +147,13 @@ def cmd_auth_token(args: argparse.Namespace, ctx: AppContext) -> int:
     if target_name is not None and target is not None:
         verify_target_keycloak(ctx.paths.cache_dir, account_name, account, target_name, target)
 
-    token = get_access_token(ctx.paths.cache_dir, account_name, account)
-    sys.stdout.write(f"{token}\n")
+    entry = get_token_entry(ctx.paths.cache_dir, account_name, account)
+    if args.json:
+        # Only these fields: the cache entry also holds the refresh token, which never leaves the cache.
+        payload = {"access_token": entry.access_token, "token_type": "Bearer", "expires_at": int(entry.expires_at)}
+        sys.stdout.write(json.dumps(payload) + "\n")
+    else:
+        sys.stdout.write(f"{entry.access_token}\n")
     return EXIT_OK
 
 
@@ -242,6 +248,11 @@ def register_auth_parsers(subparsers: Any) -> None:
 
     p_token = auth_sub.add_parser("token", parents=[common], help="Print the raw access token to stdout.")
     _add_selection_flags(p_token)
+    p_token.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the token, its type, and its expiry in epoch seconds as one JSON object.",
+    )
     p_token.set_defaults(handler=cmd_auth_token)
 
     p_status = auth_sub.add_parser("status", parents=[common], help="Report local session validity without network calls.")

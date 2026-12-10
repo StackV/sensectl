@@ -352,22 +352,32 @@ def get_access_token(
     now: Optional[float] = None,
 ) -> str:
     """Return a valid access token for the account, renewing or minting as needed."""
+    return get_token_entry(cache_dir, account_name, account, now=now).access_token
+
+
+def get_token_entry(
+    cache_dir: Path,
+    account_name: str,
+    account: AccountConfig,
+    *,
+    now: Optional[float] = None,
+) -> TokenCacheEntry:
+    """Return the account's cache entry once its access token is valid, for callers that need its expiry."""
     ts = time.time() if now is None else now
     cached = load_token_cache(cache_dir, account_name, account)
     if cached is not None and cached.is_access_valid(now=ts, leeway=REFRESH_LEEWAY_SECONDS):
-        return cached.access_token
+        return cached
 
     with account_token_lock(cache_dir, account_name):
         # Another process may have renewed the token while this one waited for the lock.
         cached = load_token_cache(cache_dir, account_name, account)
         if cached is not None and cached.is_access_valid(now=ts, leeway=REFRESH_LEEWAY_SECONDS):
-            return cached.access_token
+            return cached
 
         if account.grant in INTERACTIVE_GRANTS:
-            refreshed = refresh_session(cache_dir, account_name, account, now=ts)
-            return refreshed.access_token
+            return refresh_session(cache_dir, account_name, account, now=ts)
 
-        return _mint_direct_token(cache_dir, account_name, account, now=ts).access_token
+        return _mint_direct_token(cache_dir, account_name, account, now=ts)
 
 
 def _mint_direct_token(

@@ -8,6 +8,9 @@ The executable builds reproducibly: building a release's tag on any platform giv
 `sensectl`, so anyone can check a download against its source. To get there it stores its files uncompressed, which
 grows it from about 51 KB to about 180 KB.
 
+`auth token --json` prints the access token with its type and expiry, so a program that calls `sensectl` for tokens
+can reuse one until it expires instead of asking before every request.
+
 ## 0.3.1 - 2026-12-09
 
 The first release from this repository. The `sensectl` package is the copy bundled with the orchestrator at StackV
