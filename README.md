@@ -17,12 +17,13 @@ Every orchestrator serves its bundled copy at `/StackV-web/cli/sensectl` and its
 Each GitHub release attaches the same single-file executable and its `SHA256SUMS`:
 
 ```bash
-curl -fLO https://github.com/StackV/sensectl/releases/download/v0.3.2/sensectl
-curl -fLO https://github.com/StackV/sensectl/releases/download/v0.3.2/SHA256SUMS
+curl -fLO https://github.com/StackV/sensectl/releases/download/v0.4.0/sensectl
+curl -fLO https://github.com/StackV/sensectl/releases/download/v0.4.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS && chmod +x sensectl && mv sensectl ~/.local/bin/
 ```
 
-`pipx install git+https://github.com/StackV/sensectl@v0.3.2` installs it as a package with a `sensectl` command.
+`pipx install sensectl` installs the latest release from PyPI as a package with a `sensectl` command, and
+`pipx install sensectl==0.4.0` installs a given one.
 
 From a checkout, `bin/sensectl` runs the package in place with no build step. Link it onto your `PATH` and it follows
 whatever branch is checked out:
@@ -47,7 +48,7 @@ zipapp with a `#!/usr/bin/env python3` shebang.
 
 ```json
 {
-  "cli_version": "0.3.2",
+  "cli_version": "0.4.0",
   "supported_sense_o": ">=26.09, <28.0"
 }
 ```
