@@ -160,7 +160,12 @@ class MockOIDCServer:
                     return
 
                 if parsed.path.endswith("/protocol/openid-connect/auth"):
-                    redirect_uri = (query.get("redirect_uri") or [""])[0]
+                    # Like Keycloak, redirect only to a registered URI: here the loopback callback.
+                    requested = urlsplit((query.get("redirect_uri") or [""])[0])
+                    if (requested.scheme, requested.hostname, requested.path) != ("http", "127.0.0.1", "/callback"):
+                        self._write_json(400, {"error": "invalid_request", "error_description": "invalid redirect_uri"})
+                        return
+                    redirect_uri = f"http://127.0.0.1:{int(requested.port or 80)}/callback"
                     state = (query.get("state") or [""])[0]
                     challenge = (query.get("code_challenge") or [""])[0]
                     parent.last_pkce_code_challenge = challenge
